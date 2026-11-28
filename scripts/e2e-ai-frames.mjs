@@ -160,8 +160,80 @@ try {
   // AI 打开的页落在自己的实例里：没有台位、没有被选中，必然停放。
   const opened = await callTool("open_browser_tab", { url: pageUrl });
   const tabId = opened?.id ?? opened?.tabId;
-  check("an AI-opened page returns its id", Boolean(tabId), opened);
+  check("an AI-opened page returns its id", Boolean(opened), opened);
   if (!tabId) throw new Error("no tab id");
+
+  /*
+   * 出帧态期间，节点必须一直对合成器可见。
+   *
+   * 这是那个冷启动缺陷的**机制契约**，可以确定性断言：早先的实现是「透明度
+   * 0 → 0.01，两帧 rAF 后收回 0」，在本进程的第一个页面上必然失效——合成器还
+   * 没为这个节点建立图层，33ms 的抖动窗口赶不上登记，整段采样落在约 1fps 上；
+   * 同一页面第二条命令、或先开过任何页面之后才满帧。于是缺陷时有时无，本套件
+   * 原先的第一条命令是「等冻结再唤醒」，恰好把冷态消耗掉了，一直是绿的。
+   *
+   * 这里不去赌那个时序（采样本身是概率性的，1/8 左右），而是直接读节点样式：
+   * 只要页面处于出帧态（`sleepExempt === "ai-active"`）且节点已在窗口内，透明度
+   * 就不能是 0。「在窗口内 + 全透明」正是合成器不肯 raster 的充要条件，也是旧
+   * 实现抖动结束后落回的状态。
+   */
+  let framesPlacement = null;
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    await wait(120);
+    framesPlacement = await client.evaluate(`(() => {
+      const node = document.querySelector('webview[data-tab-id="${tabId}"]');
+      if (!node) return { found: false };
+      const style = node.style;
+      const rect = node.getBoundingClientRect();
+      return {
+        found: true,
+        left: Number.parseFloat(style.left),
+        opacity: style.opacity,
+        intersects: rect.right > 0 && rect.left < innerWidth,
+      };
+    })()`);
+    if (framesPlacement?.intersects) break;
+  }
+  check(
+    "a page that needs frames is left visible to the compositor, not transparent",
+    framesPlacement?.found === true &&
+      framesPlacement.intersects === true &&
+      framesPlacement.opacity !== "0",
+    framesPlacement,
+  );
+
+  /*
+   * 然后是语义断言：同一条命令里真跑出帧级间隔。
+   *
+   * 采样是概率性的，一次跑不出来不代表机制没生效（机制由上一条确定性地钉住）；
+   * 但跑出来一次 1fps 就说明机制真的坏了，所以这个方向是可靠的。
+   */
+  const coldRaw = await callTool("evaluate_browser_page", {
+    tabId,
+    timeoutMs: 20_000,
+    expression: `new Promise((resolve) => {
+      let frames = 0;
+      let last = 0;
+      const gaps = [];
+      const start = performance.now();
+      const tick = (t) => {
+        if (last) gaps.push(Math.round(t - last));
+        last = t;
+        frames += 1;
+        if (performance.now() - start < 1_200) requestAnimationFrame(tick);
+        else resolve(JSON.stringify({ frames, gaps }));
+      };
+      requestAnimationFrame(tick);
+    })`,
+  });
+  const cold = JSON.parse(coldRaw);
+  const coldSorted = [...(cold.gaps ?? [])].sort((a, b) => a - b);
+  const coldMedian = coldSorted.length > 0 ? coldSorted[Math.floor(coldSorted.length / 2)] : Infinity;
+  check(
+    "the first command on a fresh page runs at frame rate",
+    (cold.frames ?? 0) >= 8 && coldMedian < 250,
+    { frames: cold.frames, median: coldMedian },
+  );
 
   // 等 sweep 把它冻结：之后的第一条 AI 命令走的是「唤醒 + 刷宽限」全路径。
   let slept = null;
@@ -266,13 +338,27 @@ try {
   );
 
   // 宽限一过，省资源行为必须照旧：页面回到冻结。
+  //
+  // 同时要断言**节点也退出了出帧态**。只查 `sleeping` 不够：修复把出帧期的
+  // 透明度改成了「一直保持 0.01」，如果收尾时忘了翻回去，页面虽然冻着、节点却
+  // 还露在窗口左缘且 1%，合成器照样为它 raster——JS 停了、GPU 没停，省资源就
+  // 落空了一半。实测正常状态下：宽限内 left=-1318 / opacity=0.01，冻结后
+  // left=-1320（完全在窗外）/ opacity=0。
   let backAsleep = null;
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await wait(250);
     const state = await client.evaluate(`(async () => {
       const state = await window.ensemble.getEmbeddedState();
       const tab = state.tabs.find((item) => item.id === ${JSON.stringify(tabId)});
-      return { sleeping: tab?.sleeping === true, sleepExempt: tab?.sleepExempt ?? null };
+      const node = document.querySelector('webview[data-tab-id="${tabId}"]');
+      const rect = node ? node.getBoundingClientRect() : null;
+      return {
+        sleeping: tab?.sleeping === true,
+        sleepExempt: tab?.sleepExempt ?? null,
+        left: node ? Number.parseFloat(node.style.left) : null,
+        opacity: node ? node.style.opacity : null,
+        intersectsWindow: rect ? rect.right > 0 && rect.left < innerWidth : null,
+      };
     })()`);
     backAsleep = state;
     if (state?.sleeping) break;
@@ -281,6 +367,11 @@ try {
     "the page returns to sleep once the grace lapses",
     backAsleep?.sleeping === true && backAsleep?.sleepExempt === null,
     backAsleep,
+  );
+  check(
+    "its node leaves the window and goes transparent again, so freezing also stops the raster",
+    backAsleep?.intersectsWindow === false && backAsleep?.opacity === "0",
+    { left: backAsleep?.left, opacity: backAsleep?.opacity, intersects: backAsleep?.intersectsWindow },
   );
 
   // 冻结后的页面仍要能被 AI 读回：唤醒路径不被本次改动破坏。

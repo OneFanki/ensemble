@@ -43,22 +43,6 @@ interface Mounted {
   presenting: number;
   /** Main has been told this node has a real box (reported once). */
   laidOut: boolean;
-  /**
-   * Whether the node is currently in the AI-frames state.
-   *
-   * Entering that state needs a one-shot opacity nudge to unlock the guest's
-   * rAF scheduler (see the layout note); leaving it re-arms the nudge, so a
-   * page that froze and woke again gets a fresh one.
-   */
-  framesGhosted: boolean;
-  /**
-   * Whether that nudge is still being held. While it is, `layout()` keeps the
-   * node at the nudge opacity instead of writing its usual value, so the
-   * change reaches the compositor before it is taken back.
-   */
-  nudging: boolean;
-  /** Identifies the current nudge; a stale callback must not end a newer one. */
-  nudgeToken: number;
 }
 
 const embedded = useEmbeddedStore();
@@ -242,42 +226,22 @@ function layout(): void {
     /*
       贴回窗口只是让合成器「肯为这个节点 raster」；唤醒后的 guest 还有一层 rAF
       调度的残留节流（冻结→唤醒，或从窗外摆回窗口之后，页内 rAF 仍停在约
-      1fps），要一次真实的渲染输出变化才肯恢复。实测（Electron 45，无头）：
-      节点已在窗口内但不抖，rAF 间隔中位 1001ms；抖一下，中位 18ms。透明度
-      0 → 0.01 → 0 就是这次输出变化；z-index 或 present 这类不改变输出的刺激
-      无效。解锁后静置十几秒也不回落，抖完停在 0，与不可见语义一致。
+      1fps）。实测（Electron 45）：节点已在窗口内但 `opacity: 0`，rAF 间隔
+      中位约 1001ms；透明度非零，中位 18ms。`z-index` 变化这类不改变输出的
+      刺激无效。
 
-      只给贴边的出帧页抖，不给呈现页抖：呈现页整页摆在舞台上，跟着抖就会
-      以 1% 压在台上页上面；它要的是截图，不是帧率，摆进窗口已经够了。
+      所以只要节点为了出帧/呈现而摆进窗口，就必须**一直保持**一个非零透明度，
+      不能抖两帧就收回。早先的实现是 `0 → 0.01`、两帧 rAF 后回 `0`，在进程里
+      第一个页面上必然失效：合成器还没为这个节点建立过图层，33ms 的抖动窗口
+      赶不上登记，整段采样落在约 1fps 上；同一页面第二次命令、或先开过任何
+      页面之后才满帧——于是缺陷时有时无，预热过的回归套件也一直是绿的。
 
-      抖动要跨过一次合成提交才作数，所以由两帧 rAF 收尾，而不是让下一次
-      layout 直接写回 0——命令的 present 与唤醒后的状态广播都会紧接着触发
-      layout，那样抖动只维持到下一次布局（实测 8–34ms），可能赶在提交之前就被
-      抹掉，恢复满帧全靠时序运气。也不用固定延时：那会让这条边以 1% 闪上
-      十几帧。状态离开再进入（冻结唤醒之后）会重新抖一次，令牌保证旧回调
-      不会结束新的一次。
+      0.01 足够让合成器为它 raster，又肉眼不可见：出帧页在窗口内只露出贴边的
+      那一条（`aiFramesRect` 的 2px），呈现页则是整页摆在舞台上、恒定 1%
+      （不再是早先「闪一下」的形态）。离开这两种状态后的同一次布局里归零，
+      省资源行为不受影响。
     */
-    const framesGhost = ghost && placement.needsFrames && !presenting;
-    if (framesGhost && !mounted.framesGhosted) {
-      mounted.framesGhosted = true;
-      mounted.nudging = true;
-      const token = (mounted.nudgeToken += 1);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!mounted.nudging || mounted.nudgeToken !== token) return;
-          mounted.nudging = false;
-          // 期间页面上了台：透明度已是 1，不要动。
-          if (style.opacity === "0.01") style.opacity = "0";
-        });
-      });
-    }
-    if (!framesGhost) {
-      mounted.framesGhosted = false;
-      mounted.nudging = false;
-    }
-    // 最后写透明度：由上面算完的抖动状态派生。离开出帧态的同一次布局里就
-    // 归零，不会把 1% 留到下一次布局。
-    style.opacity = onStage ? "1" : mounted.nudging ? "0.01" : "0";
+    style.opacity = onStage ? "1" : ghost ? "0.01" : "0";
     // A node that has never had a real box reports a 0×0 viewport, and every
     // visibility check inside the page then answers false. Main has to know the
     // difference between "mounted" and "ready to be read".
@@ -376,9 +340,6 @@ function mountNode(payload: {
     partition: payload.partition,
     presenting: 0,
     laidOut: false,
-    framesGhosted: false,
-    nudging: false,
-    nudgeToken: 0,
   });
   container.value?.appendChild(node);
   layout();

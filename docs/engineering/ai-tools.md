@@ -163,7 +163,7 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 | `list_browser_init_scripts` | read | — | 只给 id、注册时间与前 120 字预览，不回源码 | `{ scripts: [...] }` |
 | `read_browser_element` | read | — | 一个元素的全貌：角色、名称、文字、选择器、位置、可见/可用/聚焦状态、`attributes` 与 `value`。密码框是例外：只给 `inputType: "password"` 与 `secret: true`，不回传内容（自动填充刚写进去的密码不会经读取类工具回到调用方）。可用句柄（`handle`，与定位字段互斥，可配 `nth`） | 元素信息对象 |
 | `read_browser_attribute` | read | — | 给 `names` 读指定属性（不存在返回 `null`）；不给则读文字或当前值，密码框只返回 `secret: true`。轮询状态变化用它，比整份元素信息便宜 | `{ ok, selector, attributes }` 或 `{ ok, selector, value/text }`；密码框为 `{ ok, selector, secret: true }` |
-| `screenshot_browser_tab` | read | — | 不需要运行权限：截图是观察，不碰工作区也不动页面。`timeoutMs` 默认 15000、上限 60000。超时返回 `reason: "page-busy"` 而不是报错。给 `selector` / `label` / `elementText`（简写 `text`）/ `role` 时只截该元素（裁剪到元素范围；元素在视口外直接报错，不回退成整页图） | `{ path, bytes, data? }` 或 `{ ok: false, timedOut, reason }` |
+| `screenshot_browser_tab` | read | — | 不需要运行权限：截图是观察，不碰工作区也不动页面。`timeoutMs` 默认 15000、上限 60000。拿不到画面时返回 `reason: "page-busy"` 而不是报错：超时是 `timedOut: true`，截出一整片纯色（页面从未绘制过）是 `timedOut: false`。给 `selector` / `label` / `elementText`（简写 `text`）/ `role` 时只截该元素（裁剪到元素范围；元素在视口外直接报错，不回退成整页图） | `{ path, bytes, data? }` 或 `{ ok: false, timedOut, reason }` |
 
 ### 内置浏览器 · 操作
 
@@ -206,7 +206,7 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 | 工具抛错（`isError`） | 页面真的抛了异常或能力不存在 | 读错误信息，通常该改写脚本或换工具 |
 | `wait_browser_condition` 的 `timedOutAt: "page"` | 页内轮询跑满了预算，条件确实没成立 | 看 `reason`（`url-mismatch` / `text-absent` / `still-visible` …）判断是等错东西还是时限太短 |
 | `wait_browser_condition` 的 `timedOutAt: "bridge"` | 页面根本没按时答复，页内循环连一轮都没回来 | 页面被节流、冻结或卡住；重试同样的条件通常还是一样，应该先确认页面是否活着 |
-| `screenshot_browser_tab` 的 `reason: "page-busy"` | 时限内没有产出画面 | 稍后重试，或先 `wait_browser_condition` 等页面安静 |
+| `screenshot_browser_tab` 的 `reason: "page-busy"` | 时限内没有产出画面，**或**产出的是一整片纯色（页面从未绘制过） | 稍后重试，或先 `wait_browser_condition` 等页面安静。纯色那种的 `timedOut` 是 `false`——它不是等超时，是拿到了画面但里面没有内容 |
 
 **为什么超时不算失败。** `withDeadline`（`src/shared/async.ts`）只负责停止等待，不取消
 原 promise——取消不了。所以「超时」这件事的事实是「我们不再等了」，不是「它失败了」。

@@ -4,6 +4,27 @@
 按版本号从这个文件抽取，所以发版时只需要改 `package.json` 和这里。
 
 - 准备发版时，把 `package.json` 的 `version` 改掉，并在本文件顶部加一节 `## [x.y.z] - YYYY-MM-DD`；`scripts/release-notes.mjs` 会按版本号抽出这一节当作 Release 正文。
+
+## [2.4.1] - 2026-11-28
+
+修掉两处让 AI 的页面在这里「看起来能用、实际测不准」的问题：页内动画与逐帧脚本在刚打开的页面上只有约 1fps，窗口最小化时的截图会返回一张空白图却说成功。
+
+### 中文
+
+#### 修复
+
+- **AI 操作的页面从第一条命令起就是满帧。** 一个刚打开的页面在第一条 AI 命令里，页内 `requestAnimationFrame` 会停在约 1fps（实测中位 1016ms），之后才恢复正常——所以基于逐帧间隔的流畅度判断全部失真，而且换一台机器、换一次启动就未必复现。原因是解锁帧调度的那个动作只维持了两帧：合成器还没为这个页面建立过图层时，窗口早关上了。现在只要页面处于「AI 正在操作」或「正在加载」状态，它的画面就持续对合成器可见，第一条命令就能拿到正常帧率；停手之后照旧回到休眠。
+- **窗口最小化时的截图不再交回空白图。** 窗口最小化之后再打开的页面从未绘制过，截图会返回一张尺寸完全正确、整张只有一个颜色的图，调用方拿到路径与字节数、没有报错；有时则直接卡满时限报「页面忙」。现在截图前会先让页面真正画出画面，实测从超时降到 220–320ms；万一仍然只有一片纯色，工具会如实说明拿不到画面，不再把它当成截图返回。
+- **两个不同页面的截图不会互相冒充。** 上一条修复同时保证：连续截两个不同页面，拿到的是各自的画面，而不是同一张旧图。
+
+### English
+
+#### Fixed
+
+- **A page an AI is driving runs at full frame rate from its very first command.** On a freshly opened page, the first AI command saw in-page `requestAnimationFrame` stuck at about 1fps (median 1016ms) before recovering — so any smoothness judgement built on frame intervals was wrong, and it did not always reproduce. The unlock only lasted two frames, which is not enough for the compositor to register a page it has never painted. While a page is being driven by an AI, or is loading, its surface now stays visible to the compositor for the whole time, so the first command gets normal frame timing; once the AI stops, the page goes back to sleep as before.
+- **A minimised window no longer answers a screenshot with a blank picture.** A page opened after the window was minimised has never painted, and the capture came back correctly sized but a single flat colour — a path, a byte count and no error. Sometimes it instead waited out the deadline and reported the page as busy. The capture now makes the page paint first: measured from a full timeout down to 220–320ms. If the result is still one flat colour, the tool says the pixels could not be had instead of handing it over as a screenshot.
+- **Two different pages cannot return each other's picture.** The fix above also guarantees that capturing two pages in a row yields each page's own image, not one stale copy.
+
 ## [2.4.0] - 2026-11-25
 
 2.3.0 让 AI 能完整操作浏览器，但 AI 接入的这套工具（MCP）有不少地方会让它走错路：开完页面不带 id 继续操作，打到的是用户正在看的页面；同一件事有三个工具；描述里点名的参数其实不存在；名字猜错只会得到一句「没有」。这个版本把整套工具面逐个过了一遍并理顺，其中若干处改变了已发布的行为，所以按次版本号发布。

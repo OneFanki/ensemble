@@ -65,7 +65,7 @@ import type { SleepCandidate } from "@core/cdp/sleep";
 import type { MissingCredentialReason } from "@core/credentials/vault";
 import { t } from "@core/i18n/translate";
 import { primeDevToolsFrontendLanguage } from "./devtools-language";
-import { flattenPngOntoWhite } from "./png";
+import { flattenPngOntoWhite, pngIsFlat } from "./png";
 import { type AiPageContext, aiOriginOf } from "@shared/ai-policy";
 import {
   clampZoom,
@@ -213,6 +213,23 @@ const LOOP_BLOCKED_HINT =
   "页面事件循环已阻塞（页内定时器持续不运行）。常见原因是页面调用了本环境不支持的 " +
   "prompt()，或一段脚本把主线程卡死；CDP 的读取走别的通道所以仍能返回，不代表页面正常。" +
   "这个页面无法继续驱动，建议关闭标签页重开。";
+
+/**
+ * 「截出来的是一张纯色图」的专用错误。
+ *
+ * 这种失败没有任何异常信号：没 raster 过的 guest 会把一个尺寸正确、只有一个
+ * 颜色的帧当成截图交回来，调用方拿到路径、字节数、没有报错，打开却是一张空白
+ * 图。它比超时更危险，因为超时至少会被发现。MCP 层据此返回 `page-busy` 一族
+ * 的失败结果，而不是冒充成功。
+ */
+class FlatCaptureError extends Error {
+  readonly flat = true;
+
+  constructor() {
+    super("截图内容是一整片纯色，不是这张页面：页面没有产出过画面（窗口最小化后打开的页面常见）。可以稍后重试。");
+    this.name = "FlatCaptureError";
+  }
+}
 
 /**
  * 「对话框在命令执行途中打开」的专用错误。
@@ -6939,24 +6956,51 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       // clipped capture, because the renderer path cannot take a rectangle.
       const preferRenderer = !this.isOnScreen(tab) && !clip;
       if (preferRenderer) {
-        // The renderer stops painting a page whose window it believes is not
-        // shown (a headless run parks the window at opacity 0). `invalidate`
-        // demands one frame anyway; without it `capturePage` copies whatever
-        // stale surface the renderer last kept — measured: a mostly transparent
-        // image at a wrong size, for a page the tool had just read text from.
+        /*
+         * Force one frame before copying it.
+         *
+         * The renderer stops painting a page whose window it believes is not
+         * shown — minimised, or parked at opacity 0 by a headless run — and
+         * `invalidate()` alone only asks the guest for a frame. It does not
+         * produce one while the *embedder* is throttled: measured on a
+         * minimised window, a page opened after the window was minimised has
+         * never rastered, `Page.captureScreenshot` never replies, and
+         * `capturePage` times out too. When a stale surface does exist the
+         * capture copies that instead: a correctly sized, flat PNG returned as a
+         * success, which is worse than an error because nothing tells the
+         * caller the picture is empty.
+         *
+         * Both throttles have to come off for the duration — the host's stops
+         * the embedder, the guest's stops the page — and both get restored in
+         * the `finally`, so the app's steady-state behaviour is unchanged. This
+         * is a capture-time change only; the window is not left unthrottled.
+         */
+        const guestContents = tab.view.webContents;
+        const hostContents = this.host && !this.host.isDestroyed() ? this.host.webContents : undefined;
+        const hostThrottled = hostContents ? hostContents.getBackgroundThrottling() : undefined;
+        const guestThrottled = guestContents.isDestroyed() ? undefined : guestContents.getBackgroundThrottling();
         try {
-          if (!tab.view.webContents.isDestroyed()) tab.view.webContents.invalidate();
-          await new Promise((resolve) => setTimeout(resolve, 80));
-        } catch {
-          // A dying page fails the capture below with its own reason.
+          if (hostContents && hostThrottled) hostContents.setBackgroundThrottling(false);
+          if (!guestContents.isDestroyed() && guestThrottled) guestContents.setBackgroundThrottling(false);
+          return await tab.cdp.screenshot({
+            format: options.format,
+            quality: options.quality,
+            preferRenderer,
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+          });
+        } finally {
+          // Restore by the value that was read, never by assumption: a headless
+          // run starts with this off, and forcing it to `true` here would make
+          // that path start throttling.
+          if (hostContents && !hostContents.isDestroyed() && hostThrottled) {
+            hostContents.setBackgroundThrottling(true);
+          }
+          if (!guestContents.isDestroyed() && guestThrottled) guestContents.setBackgroundThrottling(true);
         }
-      } else {
-        // The embedder has to have painted before its guest can. For a popped-
-        // out page that embedder is the popout window, not the main one.
-        await this.options.guests?.primeForCapture?.(
-          this.options.popouts?.hostWebContents(tab.id),
-        );
       }
+      // The embedder has to have painted before its guest can. For a popped-
+      // out page that embedder is the popout window, not the main one.
+      await this.options.guests?.primeForCapture?.(this.options.popouts?.hostWebContents(tab.id));
       return tab.cdp.screenshot({
         format: options.format,
         quality: options.quality,
@@ -6975,6 +7019,9 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
      * a parse failure leaves the capture untouched rather than destroying it.
      */
     const buffer = options.format === "jpeg" ? raw : flattenPngOntoWhite(raw);
+    if (options.format !== "jpeg" && pngIsFlat(buffer)) {
+      throw new FlatCaptureError();
+    }
     mkdirSync(this.options.shotDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const extension = options.format === "jpeg" ? "jpg" : "png";

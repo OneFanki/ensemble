@@ -334,12 +334,33 @@ export class GuestCdp implements CdpExecutor {
       };
       // A clip forces the compositor: `capturePage` has no rectangle to take.
       if (options.preferRenderer && !options.clip) {
-        // Present for the box, not for the frames: `capturePage` needs the node
-        // laid out, and the caller's reason for taking this path is that the node
-        // has no usable box right now. The capture happens *inside* `presented` —
-        // once it returns, the node is parked again and a second `capturePage`
-        // would fail exactly as the first one did.
-        return this.presented(fromRenderer);
+        // Presenting is still required — measured on a minimised window with the
+        // page parked off-window: both CDP variants miss without it (default
+        // answers a 300×1175 flat frame in 54ms, `fromSurface:false` never
+        // replies), and both work once the node is inside the window.
+        return this.presented(async () => {
+          /*
+           * Demand a frame, then wait for it.
+           *
+           * `capturePage` copies whatever the guest's surface holds. A page that
+           * has never rastered — opened while the window was minimised — has
+           * nothing to copy, and the call answers a correctly sized flat frame
+           * instead of failing: the caller gets a path, no error and a blank
+           * picture. `invalidate()` is the one lever that forces a paint without
+           * touching the page, and it has to run *while the node is in the
+           * window* (present) or the compositor drops it again immediately.
+           *
+           * Two frames' worth of wait: the first produces the frame, the second
+           * is what makes the copy below read a painted surface rather than the
+           * blank one that existed a moment ago.
+           */
+          const contents = this.guestContents();
+          if (contents && !contents.isDestroyed()) {
+            contents.invalidate();
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          }
+          return fromRenderer();
+        });
       }
       // Presenting covers both halves of the compositor's requirements: a culled
       // guest never answers this command, and a hidden one makes the page's own

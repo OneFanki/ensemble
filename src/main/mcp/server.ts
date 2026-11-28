@@ -4999,7 +4999,7 @@ export class McpServer {
       {
         name: "screenshot_browser_tab",
         description:
-          "给标签页截图。默认写入磁盘并返回路径（文件仍在，人可以直接打开）。inline: true 时额外把图像本身随结果返回，供无法读取本机路径的客户端直接看；图像会占用较多上下文，只在需要看画面时开。给 selector / label / elementText（简写 text）/ role 时只截那个元素——截图会自动裁到元素范围，元素在视口外会先报错而不是给你一张整页图。窗口最小化时也能拿到画面；完全隐藏的窗口不行。timeoutMs 是等画面的上限（默认 15000）：超时会返回 page-busy 而不是报错——页面可能正忙、被节流或完全不显示。",
+          "给标签页截图。默认写入磁盘并返回路径（文件仍在，人可以直接打开）。inline: true 时额外把图像本身随结果返回，供无法读取本机路径的客户端直接看；图像会占用较多上下文，只在需要看画面时开。给 selector / label / elementText（简写 text）/ role 时只截那个元素——截图会自动裁到元素范围，元素在视口外会先报错而不是给你一张整页图。窗口最小化时也能拿到画面；完全隐藏的窗口不行。timeoutMs 是等画面的上限（默认 15000，最大 60000）：拿不到画面时返回 page-busy 而不是一张假图——页面可能正忙、被节流或完全不显示，也可能是它还没绘制过，此时 timedOut 为 false 并说明原因。",
         // 截图不碰工作区也不动页面，是和读页面同一类的观察；归 run 会让一个
         // 只开了读取权限的调用方读得到文字、却看不到画面。
         kind: "read",
@@ -5049,7 +5049,20 @@ export class McpServer {
              * here — the capture simply does not answer. Naming that as
              * `page-busy` tells the caller to wait or try another route instead
              * of concluding screenshots are unavailable.
+             *
+             * A flat frame is the same conclusion with a quieter symptom: the
+             * capture *did* answer, with a correctly sized single-colour image
+             * for a page that never rastered. Handing that back as a successful
+             * screenshot is the one outcome worse than a timeout.
              */
+            if ((error as { flat?: unknown })?.flat === true) {
+              return {
+                ok: false,
+                timedOut: false,
+                reason: "page-busy",
+                hint: "截出来的是一整片纯色，说明页面还没有产出过画面（窗口最小化之后打开的页面就是这样）。可以稍后重试，或先把窗口恢复一次再截。",
+              };
+            }
             if (!isDeadlineError(error)) throw error;
             return {
               ok: false,

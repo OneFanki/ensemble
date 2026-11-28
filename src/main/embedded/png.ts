@@ -189,6 +189,43 @@ export function pngHasAlpha(buf: Buffer): boolean {
 }
 
 /**
+ * Whether a capture is a single flat colour, i.e. no page content at all.
+ *
+ * This exists because the blank capture is a *successful* one: a guest that has
+ * never rastered (a page opened while the window was minimised) answers
+ * `capturePage` with a correctly sized, single-colour image instead of failing,
+ * so the caller gets a path and no error and opens an empty picture. Detecting
+ * it here lets the tool say so rather than shipping it as the page.
+ *
+ * Every pixel is compared, not a sample. A strided walk looked cheaper but walked
+ * diagonally through the image and stepped over a one-column stripe, which turned
+ * a page with a thin line into "blank" — and refusing a good screenshot is the
+ * worse error. The decoding has already inflated every pixel by this point, so an
+ * extra linear pass costs a fraction of what `decode` did.
+ *
+ * Returns false when the PNG cannot be parsed: an unreadable capture is not
+ * evidence of an empty one.
+ */
+export function pngIsFlat(buf: Buffer): boolean {
+  const decoded = decode(buf);
+  if (!decoded) return false;
+  const { rgba } = decoded;
+  if (rgba.length < 4) return false;
+  const r0 = rgba[0];
+  const g0 = rgba[1];
+  const b0 = rgba[2];
+  const a0 = rgba[3];
+  // Alpha counts too: a frame that is fully transparent everywhere is blank
+  // even though its RGB bytes are all zero.
+  for (let i = 4; i < rgba.length; i += 4) {
+    if (rgba[i] !== r0 || rgba[i + 1] !== g0 || rgba[i + 2] !== b0 || rgba[i + 3] !== a0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * The capture flattened onto white, or the input unchanged when flattening is
  * not needed (an RGB capture) or not possible (a PNG this cannot parse).
  */

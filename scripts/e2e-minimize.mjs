@@ -29,7 +29,7 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { freePort, waitForDebugPort } from "./lib/e2e-ports.mjs";
@@ -334,6 +334,36 @@ try {
       contentProblem(stat, { minUniqueColors: 8, minLuminanceStd: 4 }) === null,
       stat,
     );
+  }
+
+  /*
+   * 离台页也必须能拍到真内容。
+   *
+   * 上面那条打的是台上页——它的节点一直在窗口里，本来就有画面可拷。用户报的
+   * 形态不一样：窗口先最小化、再开一个页面，那个页面从未 raster 过，而且不
+   * 在台上。此时 guest 会把一个尺寸正确、整片同色的帧当成截图交回来：调用方
+   * 拿到路径与字节数、没有报错，打开却是空白图。所以这条同时断言「不是空白」
+   * 与「两张不同页面的图彼此不同」——只验一张，一张陈旧副本也能通过。
+   */
+  const parked = await call("open_browser_tab", { url: `${PAGE_URL}?parked` });
+  const parkedId = parked?.tabId ?? parked?.id;
+  check("a second page opens while minimised", Boolean(parkedId), parked);
+  if (parkedId) {
+    await wait(900);
+    const parkedShot = await call("screenshot_browser_tab", { tabId: parkedId, timeoutMs: 10_000 });
+    check(
+      "an off-stage page in a minimised window screenshots with real content",
+      Boolean(parkedShot?.path) && contentProblem(analyzePngFile(parkedShot.path)) === null,
+      parkedShot?.path ? analyzePngFile(parkedShot.path) : parkedShot,
+    );
+    if (shot?.path && parkedShot?.path) {
+      const a = readFileSync(shot.path);
+      const b = readFileSync(parkedShot.path);
+      check("the two pages are different pictures, not one stale copy", !a.equals(b), {
+        bytesA: a.length,
+        bytesB: b.length,
+      });
+    }
   }
 
   // 5. With the grace compressed, the minimised window's on-stage page joins

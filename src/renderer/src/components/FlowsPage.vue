@@ -1,36 +1,26 @@
 <script setup lang="ts">
 import type { Flow, FlowParam, FlowStep } from "@shared/flows";
-import { FLOW_ACTIONS, FLOW_KEYS, summarizeStep } from "@shared/flows";
+import { FLOW_TEXT_FIELDS, summarizeStep } from "@shared/flows";
 import type { Identity, Site } from "@shared/types";
-import {
-  ArrowRight,
-  GripVertical,
-  ListChecks,
-  Pencil,
-  Play,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-vue-next";
-import { computed, ref, watchEffect } from "vue";
+import { ListChecks, Pencil, Play, Plus, Search, Trash2 } from "lucide-vue-next";
+import { computed, nextTick, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
-import { useGroupCollapse } from "../composables/useGroupCollapse";
-import { useConfirmStore } from "../stores/confirm";
-import { useNavigationStore } from "../stores/navigation";
-import { useWorkspaceStore } from "../stores/workspace";
+import FlowEditorDialog from "./FlowEditorDialog.vue";
 import GroupCollapseAll from "./GroupCollapseAll.vue";
 import Modal from "./Modal.vue";
 import SelectField from "./SelectField.vue";
 import AppButton from "./ui/AppButton.vue";
-import Checkbox from "./ui/Checkbox.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import FormField from "./ui/FormField.vue";
 import GroupHeader from "./ui/GroupHeader.vue";
 import IconButton from "./ui/IconButton.vue";
-import LinkButton from "./ui/LinkButton.vue";
 import PageHeader from "./ui/PageHeader.vue";
 import SplitPane from "./ui/SplitPane.vue";
 import TextField from "./ui/TextField.vue";
+import { useGroupCollapse } from "../composables/useGroupCollapse";
+import { useConfirmStore } from "../stores/confirm";
+import { useNavigationStore } from "../stores/navigation";
+import { useWorkspaceStore } from "../stores/workspace";
 
 /**
  * Flows: the fourth kind of asset, next to sites, accounts and views.
@@ -41,8 +31,9 @@ import TextField from "./ui/TextField.vue";
  * out again. It belongs to a site because the steps reference that site's DOM and
  * mean nothing anywhere else.
  *
- * Everything here is plain data, which is what lets the same definition run from
- * the UI and from `run_flow` over MCP.
+ * This page owns the list, the detail pane and the run dialog. The editor is its
+ * own component (`FlowEditorDialog`): 29 actions' worth of fields is a component
+ * by itself, and keeping it here made one file hold two unrelated jobs.
  */
 const store = useWorkspaceStore();
 const confirm = useConfirmStore();
@@ -111,6 +102,74 @@ function actionLabel(action: FlowStep["action"]): string {
   return t(key);
 }
 
+/* ------------------------------------------------------- detail: search -- */
+
+const search = ref("");
+const activeMatch = ref(0);
+const stepElements = ref<HTMLElement[]>([]);
+
+/** 详情页找「第几步」用，匹配面与编辑器里的搜索一致。 */
+function stepMatches(step: FlowStep, index: number): boolean {
+  const term = search.value.trim().toLowerCase();
+  if (!term) return false;
+  const label = actionLabel(step.action);
+  const parts: string[] = [String(index + 1), step.action, label, step.note ?? ""];
+  for (const field of FLOW_TEXT_FIELDS) {
+    const value = step[field];
+    if (typeof value === "string") parts.push(value);
+  }
+  if (step.key) parts.push(step.key);
+  if (step.as) parts.push(step.as);
+  if (step.method) parts.push(step.method);
+  const summary = stepSummary(step);
+  parts.push(summary.target, summary.detail ?? "");
+  return parts.some((part) => part.toLowerCase().includes(term));
+}
+
+const matches = computed(() => {
+  const flow = selected.value;
+  if (!flow || !search.value.trim()) return [];
+  return flow.steps
+    .map((step, index) => (stepMatches(step, index) ? index : -1))
+    .filter((index) => index >= 0);
+});
+
+function scrollToActiveMatch() {
+  const index = matches.value[activeMatch.value];
+  if (index === undefined) return;
+  stepElements.value[index]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function cycleMatch(delta: number) {
+  const count = matches.value.length;
+  if (count === 0) return;
+  activeMatch.value = (activeMatch.value + delta + count) % count;
+  void nextTick(scrollToActiveMatch);
+}
+
+function onSearchKeydown(event: KeyboardEvent) {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    cycleMatch(event.shiftKey ? -1 : 1);
+    return;
+  }
+  if (event.key === "Escape" && search.value) {
+    event.preventDefault();
+    search.value = "";
+  }
+}
+
+// 换流程时清掉搜索：不然上一份流程的命中数会照在这份上，看起来像没找到。
+watch(selectedId, () => {
+  search.value = "";
+  activeMatch.value = 0;
+});
+watch(search, () => {
+  activeMatch.value = 0;
+});
+
+/* ------------------------------------------------------------------ run -- */
+
 function openRun(flow: Flow) {
   running.value = flow;
   runResult.value = null;
@@ -159,153 +218,25 @@ async function removeFlow(flow: Flow) {
   await store.deleteFlow(flow.id);
 }
 
-/* ---------------------------------------------------------------- editor -- */
+/* --------------------------------------------------------------- editor -- */
 
-const draft = ref<{
+const editorError = ref("");
+
+function openEditor(flow?: Flow) {
+  editorError.value = "";
+  editing.value = flow ?? "new";
+}
+
+async function saveDraft(draft: {
   id?: string;
   siteId: string;
   name: string;
   description: string;
   params: FlowParam[];
   steps: FlowStep[];
-}>({ siteId: "", name: "", description: "", params: [], steps: [] });
-const editorError = ref("");
-
-const siteOptions = computed(() =>
-  store.sites.map((site) => ({ value: site.id, label: site.name, hint: site.baseUrl })),
-);
-
-function openEditor(flow?: Flow) {
+}) {
   editorError.value = "";
-  if (flow) {
-    draft.value = {
-      id: flow.id,
-      siteId: flow.siteId,
-      name: flow.name,
-      description: flow.description,
-      params: flow.params.map((param) => ({ ...param })),
-      steps: flow.steps.map((step) => ({ ...step })),
-    };
-  } else {
-    draft.value = {
-      siteId: store.sites[0]?.id ?? "",
-      name: "",
-      description: "",
-      params: [],
-      steps: [{ action: "navigate", url: "/" }],
-    };
-  }
-  editing.value = flow ?? "new";
-}
-
-function addParam() {
-  draft.value.params.push({ name: "", label: "" });
-}
-
-function addStep() {
-  draft.value.steps.push({ action: "fill", label: "", value: "" });
-}
-
-function removeStep(index: number) {
-  draft.value.steps.splice(index, 1);
-}
-
-function moveStep(index: number, delta: number) {
-  const next = index + delta;
-  const steps = draft.value.steps;
-  if (next < 0 || next >= steps.length) return;
-  const [item] = steps.splice(index, 1);
-  if (item) steps.splice(next, 0, item);
-}
-
-/*
- * Step rows also drag, from the grip only: a row is mostly inputs, and a
- * draggable row would fight text selection. The arrow buttons stay — they are
- * the keyboard path to the same result.
- */
-const draggedStepIndex = ref<number | null>(null);
-const dropStepIndex = ref<number | null>(null);
-
-function onStepDragStart(index: number, event: DragEvent): void {
-  draggedStepIndex.value = index;
-  event.dataTransfer?.setData("text/plain", String(index));
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-}
-
-function onStepDragOver(index: number, event: DragEvent): void {
-  if (draggedStepIndex.value === null || draggedStepIndex.value === index) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-  dropStepIndex.value = index;
-}
-
-function onStepDragLeave(index: number): void {
-  if (dropStepIndex.value === index) dropStepIndex.value = null;
-}
-
-function onStepDrop(index: number): void {
-  const from = draggedStepIndex.value;
-  onStepDragEnd();
-  if (from === null || from === index) return;
-  const steps = draft.value.steps;
-  const [item] = steps.splice(from, 1);
-  if (item) steps.splice(index, 0, item);
-}
-
-function onStepDragEnd(): void {
-  draggedStepIndex.value = null;
-  dropStepIndex.value = null;
-}
-
-/** Fields a step shows depend on its action; anything irrelevant would confuse. */
-function needsTarget(step: FlowStep): boolean {
-  return ["fill", "click", "select", "read", "wait"].includes(step.action);
-}
-
-/**
- * A raw CDP step's parameters, as text.
- *
- * The editor keeps them as a string so a half-typed object is not silently
- * dropped; `setStepParams` is what turns valid JSON back into an object and
- * leaves the previous value in place while it is invalid. Saving with invalid
- * JSON would otherwise store `{}` and the command would run with nothing.
- */
-function stepParamsText(step: FlowStep): string {
-  if (!step.params || Object.keys(step.params).length === 0) return "";
-  try {
-    return JSON.stringify(step.params);
-  } catch {
-    return "";
-  }
-}
-
-function setStepParams(step: FlowStep, text: string): void {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    delete step.params;
-    return;
-  }
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      step.params = parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Keep the last valid value: the field is a live editor, and clearing the
-    // step because somebody is mid-keystroke would lose their work.
-  }
-}
-
-async function saveDraft() {
-  editorError.value = "";
-  const saved = await store.saveFlow({
-    ...(draft.value.id ? { id: draft.value.id } : {}),
-    siteId: draft.value.siteId,
-    name: draft.value.name,
-    description: draft.value.description,
-    params: draft.value.params,
-    steps: draft.value.steps,
-  });
+  const saved = await store.saveFlow(draft);
   if (saved === undefined) return;
   editing.value = null;
 }
@@ -323,9 +254,13 @@ async function saveDraft() {
         <!-- The empty state below carries this action, next to the sentence that
              explains it. One page with the same button in both places asks the
              user which one is the real one. -->
-        <AppButton v-if="flows.length" variant="primary" :disabled="!store.sites.length"
+        <AppButton
+          v-if="flows.length"
+          variant="primary"
+          :disabled="!store.sites.length"
           :title="store.sites.length ? '' : $t('app.flowNoSite')"
-          @click="openEditor()">
+          @click="openEditor()"
+        >
           <Plus :size="13" />
           {{ $t("app.newFlow") }}
         </AppButton>
@@ -343,10 +278,7 @@ async function saveDraft() {
       :text="store.sites.length ? $t('app.flowsEmpty') : $t('app.flowsEmptyNoSite')"
     >
       <template #icon><ListChecks :size="22" /></template>
-      <AppButton
-        v-if="store.sites.length"
-        variant="primary"
-        @click="openEditor()">
+      <AppButton v-if="store.sites.length" variant="primary" @click="openEditor()">
         <Plus :size="13" />
         {{ $t("app.newFlow") }}
       </AppButton>
@@ -358,94 +290,122 @@ async function saveDraft() {
     <SplitPane v-else dense>
       <template #list>
         <div class="flow-list" role="listbox" :aria-label="$t('app.flows')">
-        <template v-for="group in groups" :key="group.siteId">
-          <GroupHeader
-            :name="group.name"
-            :count="group.flows.length"
-            :collapsed="groupCollapse.isCollapsed(group.siteId)"
-            @toggle="groupCollapse.toggle(group.siteId)"
-          />
-          <button
-            v-for="flow in groupCollapse.isCollapsed(group.siteId) ? [] : group.flows"
-            :key="flow.id"
-            type="button"
-            role="option"
-            class="flow-row"
-            :class="{ selected: flow.id === selected?.id }"
-            :aria-selected="flow.id === selected?.id"
-            @click="selectedId = flow.id"
-          >
-            <span class="flow-copy">
-              <span class="flow-name">{{ flow.name }}</span>
-              <span class="flow-sub mono">
-                {{ $t("app.flowStepsCount", { count: flow.steps.length }) }}
-                <template v-if="flow.params.length">
-                  · {{ $t("app.flowParamsCount", { count: flow.params.length }) }}
-                </template>
+          <template v-for="group in groups" :key="group.siteId">
+            <GroupHeader
+              :name="group.name"
+              :count="group.flows.length"
+              :collapsed="groupCollapse.isCollapsed(group.siteId)"
+              @toggle="groupCollapse.toggle(group.siteId)"
+            />
+            <button
+              v-for="flow in groupCollapse.isCollapsed(group.siteId) ? [] : group.flows"
+              :key="flow.id"
+              type="button"
+              role="option"
+              class="flow-row"
+              :class="{ selected: flow.id === selected?.id }"
+              :aria-selected="flow.id === selected?.id"
+              @click="selectedId = flow.id"
+            >
+              <span class="flow-copy">
+                <span class="flow-name">{{ flow.name }}</span>
+                <span class="flow-sub mono">
+                  {{ $t("app.flowStepsCount", { count: flow.steps.length }) }}
+                  <template v-if="flow.params.length">
+                    · {{ $t("app.flowParamsCount", { count: flow.params.length }) }}
+                  </template>
+                </span>
               </span>
-            </span>
-          </button>
-        </template>
+            </button>
+          </template>
         </div>
       </template>
 
       <template #detail>
         <div v-if="selected" class="detail">
-        <div class="detail-head">
-          <div class="detail-copy">
-            <h2>{{ selected.name }}</h2>
-            <p class="detail-sub">
-              {{ flowSiteName(selected) }} ·
-              {{ $t("app.flowStepsCount", { count: selected.steps.length }) }}
-            </p>
-            <p v-if="selected.description" class="detail-desc">{{ selected.description }}</p>
+          <div class="detail-head">
+            <div class="detail-copy">
+              <h2>{{ selected.name }}</h2>
+              <p class="detail-sub">
+                {{ flowSiteName(selected) }} ·
+                {{ $t("app.flowStepsCount", { count: selected.steps.length }) }}
+              </p>
+              <p v-if="selected.description" class="detail-desc">{{ selected.description }}</p>
+            </div>
+            <div class="detail-actions">
+              <AppButton
+                size="sm"
+                :disabled="store.busy === 'flow' || !runnableIdentities.length"
+                @click="openRun(selected)"
+              >
+                <Play :size="11" />
+                {{ $t("app.flowRun") }}
+              </AppButton>
+              <IconButton :ariaLabel="$t('app.edit')" @click="openEditor(selected)">
+                <Pencil :size="12" />
+              </IconButton>
+              <IconButton variant="danger" :ariaLabel="$t('app.delete')" @click="removeFlow(selected)">
+                <Trash2 :size="12" />
+              </IconButton>
+            </div>
           </div>
-          <div class="detail-actions">
-            <AppButton size="sm" :disabled="store.busy === 'flow' || !runnableIdentities.length"
-              @click="openRun(selected)">
-              <Play :size="11" />
-              {{ $t("app.flowRun") }}
-            </AppButton>
-            <IconButton :ariaLabel="$t('app.edit')"
-              @click="openEditor(selected)">
-              <Pencil :size="12" />
-            </IconButton>
-            <IconButton variant="danger" :ariaLabel="$t('app.delete')"
-              @click="removeFlow(selected)">
-              <Trash2 :size="12" />
-            </IconButton>
-          </div>
-        </div>
 
-        <div v-if="selected.params.length" class="block">
-          <p class="block-title">{{ $t("app.flowParams") }}</p>
-          <div class="param-list">
-            <span
-              v-for="param in selected.params"
-              :key="param.name"
-              class="param-chip"
-              :class="{ secret: param.secret }"
-            >
-              <span class="param-name mono">{{ param.name }}</span>
-              <span class="param-label">{{ param.label }}</span>
-              <span v-if="param.required" class="param-flag">{{ $t("app.flowParamRequiredShort") }}</span>
-            </span>
-          </div>
-        </div>
-
-        <div class="block">
-          <p class="block-title">{{ $t("app.flowSteps") }}</p>
-          <ol class="steps">
-            <li v-for="(step, index) in selected.steps" :key="index" class="step">
-              <span class="step-index mono">{{ index + 1 }}</span>
-              <span class="step-action">{{ actionLabel(step.action) }}</span>
-              <span class="step-target mono">{{ stepSummary(step).target }}</span>
-              <span v-if="stepSummary(step).detail" class="step-detail">
-                {{ stepSummary(step).detail }}
+          <div v-if="selected.params.length" class="block">
+            <p class="block-title">{{ $t("app.flowParams") }}</p>
+            <div class="param-list">
+              <span
+                v-for="param in selected.params"
+                :key="param.name"
+                class="param-chip"
+                :class="{ secret: param.secret }"
+              >
+                <span class="param-name mono">{{ param.name }}</span>
+                <span class="param-label">{{ param.label }}</span>
+                <span v-if="param.required" class="param-flag">{{
+                  $t("app.flowParamRequiredShort")
+                }}</span>
               </span>
-            </li>
-          </ol>
-        </div>
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-head">
+              <p class="block-title">{{ $t("app.flowSteps") }}</p>
+            </div>
+            <!-- 搜索只在步骤够多时出现：两三个步骤一眼看得完，一个搜索框只会多一层干扰。 -->
+            <label v-if="selected.steps.length > 6" class="step-search">
+              <Search :size="12" />
+              <input
+                v-model="search"
+                type="search"
+                :placeholder="$t('app.flowStepSearch')"
+                autocomplete="off"
+                @keydown="onSearchKeydown"
+              />
+              <span v-if="search.trim()" class="step-search-count mono">
+                {{ matches.length ? activeMatch + 1 : 0 }} / {{ matches.length }}
+              </span>
+            </label>
+            <ol class="steps">
+              <li
+                v-for="(step, index) in selected.steps"
+                :key="index"
+                :ref="(el) => (stepElements[index] = el as HTMLElement)"
+                class="step"
+                :class="{
+                  matched: matches.includes(index),
+                  dimmed: Boolean(search.trim()) && !matches.includes(index),
+                }"
+              >
+                <span class="step-index mono">{{ index + 1 }}</span>
+                <span class="step-action">{{ actionLabel(step.action) }}</span>
+                <span class="step-target mono">{{ stepSummary(step).target }}</span>
+                <span v-if="stepSummary(step).detail" class="step-detail">
+                  {{ stepSummary(step).detail }}
+                </span>
+              </li>
+            </ol>
+          </div>
         </div>
       </template>
     </SplitPane>
@@ -479,7 +439,9 @@ async function saveDraft() {
           <template #label>
             {{ param.label }}
             <span class="field-var mono">{{ param.name }}</span>
-            <span v-if="param.required" class="param-flag">{{ $t("app.flowParamRequiredShort") }}</span>
+            <span v-if="param.required" class="param-flag">{{
+              $t("app.flowParamRequiredShort")
+            }}</span>
           </template>
           <TextField
             v-model="runParams[param.name]"
@@ -500,8 +462,11 @@ async function saveDraft() {
       <template #footer>
         <span class="spacer"></span>
         <AppButton @click="running = null">{{ $t("app.close") }}</AppButton>
-        <AppButton variant="primary" :disabled="store.busy === 'flow' || !runnableIdentities.length"
-          @click="confirmRun">
+        <AppButton
+          variant="primary"
+          :disabled="store.busy === 'flow' || !runnableIdentities.length"
+          @click="confirmRun"
+        >
           <Play :size="12" />
           {{ store.busy === "flow" ? $t("app.flowRunning") : $t("app.flowRun") }}
         </AppButton>
@@ -510,242 +475,15 @@ async function saveDraft() {
 
     <!-- Editor: the same shape the MCP tools write, so a flow saved by an AI can
          be opened and fixed here, and vice versa. -->
-    <Modal
+    <FlowEditorDialog
       v-if="editing"
-      :open="true"
-      :title="editing === 'new' ? $t('app.newFlow') : $t('app.editFlow')"
-      width="760px"
+      :flow="editing"
+      :sites="store.sites"
+      :saving="store.busy === 'flow'"
+      :error="editorError"
       @close="editing = null"
-    >
-      <div class="editor">
-        <div class="editor-row">
-          <FormField grow :label="$t('app.flowName')">
-            <TextField v-model="draft.name" type="text" :placeholder="$t('app.flowNamePlaceholder')" />
-          </FormField>
-          <FormField :label="$t('app.flowSite')">
-            <SelectField
-              :model-value="draft.siteId || undefined"
-              :options="siteOptions"
-              :aria-label="$t('app.flowSite')"
-              @update:model-value="draft.siteId = $event ?? ''"
-            />
-          </FormField>
-        </div>
-        <FormField :label="$t('app.flowDescription')">
-          <TextField
-            v-model="draft.description"
-            type="text"
-            :placeholder="$t('app.flowDescriptionPlaceholder')"
-          />
-        </FormField>
-
-        <div class="block">
-          <div class="block-head">
-            <span class="block-title">{{ $t("app.flowParams") }}</span>
-            <LinkButton @click="addParam">
-              <Plus :size="11" />
-              {{ $t("app.flowParamAdd") }}
-            </LinkButton>
-          </div>
-          <p v-if="!draft.params.length" class="hint">{{ $t("app.flowAddParamFirst") }}</p>
-          <div v-for="(param, index) in draft.params" :key="index" class="param-row">
-            <TextField v-model="param.name" mono type="text" :placeholder="$t('app.flowParamName')" />
-            <TextField v-model="param.label" type="text" :placeholder="$t('app.flowParamLabel')" />
-            <TextField v-model="param.default" type="text" :placeholder="$t('app.flowParamDefault')" />
-            <Checkbox v-model="param.required">{{ $t("app.flowParamRequired") }}</Checkbox>
-            <Checkbox v-model="param.secret">{{ $t("app.flowParamSecret") }}</Checkbox>
-            <IconButton variant="danger" :ariaLabel="$t('app.flowParamRemove')" @click="draft.params.splice(index, 1)">
-              <X :size="12" />
-            </IconButton>
-          </div>
-        </div>
-
-        <div class="block">
-          <div class="block-head">
-            <span class="block-title">{{ $t("app.flowSteps") }}</span>
-            <LinkButton @click="addStep">
-              <Plus :size="11" />
-              {{ $t("app.flowStepAdd") }}
-            </LinkButton>
-          </div>
-          <div
-            v-for="(step, index) in draft.steps"
-            :key="index"
-            class="step-editor"
-            :class="{ dragging: draggedStepIndex === index, drop: dropStepIndex === index }"
-            @dragover="onStepDragOver(index, $event)"
-            @dragleave="onStepDragLeave(index)"
-            @drop.prevent="onStepDrop(index)"
-          >
-            <div class="step-top">
-              <span
-                class="step-grip"
-                draggable="true"
-                :title="$t('app.dragReorder')"
-                :aria-label="$t('app.dragReorder')"
-                @dragstart="onStepDragStart(index, $event)"
-                @dragend="onStepDragEnd"
-              >
-                <GripVertical :size="12" />
-              </span>
-              <span class="step-index mono">{{ index + 1 }}</span>
-              <SelectField
-                :model-value="step.action"
-                :options="FLOW_ACTIONS.map((a) => ({ value: a, label: actionLabel(a) }))"
-                :aria-label="$t('app.flowStepAction')"
-                @update:model-value="step.action = ($event as FlowStep['action']) ?? step.action"
-              />
-              <IconButton :ariaLabel="$t('app.flowStepAdd')"
-                @click="moveStep(index, -1)">
-                <ArrowRight :size="12" class="up" />
-              </IconButton>
-              <IconButton :ariaLabel="$t('app.flowStepAdd')"
-                @click="moveStep(index, 1)">
-                <ArrowRight :size="12" />
-              </IconButton>
-              <IconButton variant="danger" :ariaLabel="$t('app.flowStepRemove')" @click="removeStep(index)">
-                <X :size="12" />
-              </IconButton>
-            </div>
-
-            <div class="step-fields">
-              <!--
-                Raw CDP is the escape hatch, so the form asks for exactly what a
-                protocol command needs and nothing else. `params` is a JSON object
-                written as text: it is the one field whose shape belongs to the
-                protocol, and pretending otherwise would mean a form that cannot
-                express the command it exists for.
-              -->
-              <template v-if="step.action === 'cdp'">
-                <TextField
-                  v-model="step.method"
-                  class="full"
-                  mono
-                  type="text"
-                  placeholder="DOM.setFileInputFiles"
-                />
-                <TextField
-                  :model-value="stepParamsText(step)"
-                  class="full"
-                  mono
-                  type="text"
-                  placeholder='{"files": ["C:\\tmp\\a.txt"], "backendNodeId": 123}'
-                  @update:model-value="setStepParams(step, $event)"
-                />
-              </template>
-              <template v-if="step.action === 'script'">
-                <textarea
-                  v-model="step.value"
-                  class="script-value full"
-                  rows="5"
-                  spellcheck="false"
-                  :placeholder="$t('app.flowStepScript')"
-                  :aria-label="$t('app.flowStepScript')"
-                ></textarea>
-                <TextField
-                  :model-value="step.timeoutMs"
-                  type="text"
-                  inputmode="numeric"
-                  :placeholder="$t('app.flowStepTimeout')"
-                  @update:model-value="step.timeoutMs = $event ? Number($event) || undefined : undefined"
-                />
-                <TextField
-                  v-model="step.as"
-                  mono
-                  type="text"
-                  :placeholder="$t('app.flowStepAs')"
-                />
-              </template>
-              <TextField
-                v-if="step.action === 'navigate'"
-                v-model="step.url"
-                class="full"
-                mono
-                type="text"
-                :placeholder="$t('app.flowStepUrl')"
-              />
-              <template v-if="needsTarget(step)">
-                <TextField
-                  v-model="step.label"
-                  type="text"
-                  :placeholder="$t('app.flowStepLabel')"
-                  :disabled="step.action === 'click' && Boolean(step.text)"
-                />
-                <TextField
-                  v-if="step.action === 'click' || step.action === 'read'"
-                  v-model="step.text"
-                  type="text"
-                  :placeholder="$t('app.flowStepText')"
-                />
-                <TextField
-                  v-model="step.selector"
-                  mono
-                  type="text"
-                  :placeholder="$t('app.flowStepSelector')"
-                />
-              </template>
-              <TextField
-                v-if="step.action === 'fill'"
-                v-model="step.value"
-                mono
-                type="text"
-                :placeholder="$t('app.flowStepValue')"
-              />
-              <TextField
-                v-if="step.action === 'select'"
-                v-model="step.option"
-                type="text"
-                :placeholder="$t('app.flowStepOption')"
-              />
-              <SelectField
-                v-if="step.action === 'press'"
-                :model-value="step.key ?? 'Enter'"
-                :options="FLOW_KEYS.map((k) => ({ value: k, label: k }))"
-                :aria-label="$t('app.flowStepKey')"
-                @update:model-value="step.key = $event ?? 'Enter'"
-              />
-              <template v-if="step.action === 'wait'">
-                <SelectField
-                  :model-value="step.condition ?? 'visible'"
-                  :options="[
-                    { value: 'visible', label: 'visible' },
-                    { value: 'hidden', label: 'hidden' },
-                    { value: 'text', label: 'text' },
-                    { value: 'url', label: 'url' },
-                    { value: 'value', label: 'value' },
-                    { value: 'network-idle', label: 'network-idle' },
-                  ]"
-                  :aria-label="$t('app.flowStepCondition')"
-                  @update:model-value="step.condition = ($event as FlowStep['condition'])"
-                />
-                <TextField
-                  v-model="step.expect"
-                  type="text"
-                  :placeholder="$t('app.flowStepExpect')"
-                />
-                <Checkbox v-model="step.optional">{{ $t("app.flowStepOptional") }}</Checkbox>
-              </template>
-              <TextField
-                v-if="step.action === 'read'"
-                v-model="step.as"
-                mono
-                type="text"
-                :placeholder="$t('app.flowStepAs')"
-              />
-            </div>
-          </div>
-        </div>
-        <p v-if="editorError" class="run-error">{{ editorError }}</p>
-      </div>
-      <template #footer>
-        <span class="spacer"></span>
-        <AppButton @click="editing = null">{{ $t("app.cancel") }}</AppButton>
-        <AppButton variant="primary" :disabled="store.busy === 'flow'"
-          @click="saveDraft">
-          {{ $t("app.save") }}
-        </AppButton>
-      </template>
-    </Modal>
+      @save="saveDraft"
+    />
   </section>
 </template>
 
@@ -843,10 +581,6 @@ async function saveDraft() {
   gap: 6px;
 }
 
-.icon-btn .up {
-  transform: rotate(-90deg);
-}
-
 .block {
   display: flex;
   flex-direction: column;
@@ -904,6 +638,37 @@ async function saveDraft() {
   color: var(--accent-text);
 }
 
+.step-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-soft);
+  background: var(--bg-elevated);
+  color: var(--faint);
+}
+
+.step-search:focus-within {
+  border-color: var(--accent);
+}
+
+.step-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.step-search-count {
+  font-size: 10px;
+  color: var(--faint);
+  flex: 0 0 auto;
+}
+
 .steps {
   list-style: none;
   margin: 0;
@@ -920,10 +685,19 @@ async function saveDraft() {
   padding: 6px 8px;
   border-radius: var(--radius-sm);
   font-size: 12px;
+  transition: opacity var(--motion-fast) var(--ease-out);
 }
 
 .step:nth-child(odd) {
   background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+.step.dimmed {
+  opacity: 0.35;
+}
+
+.step.matched {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .step-index {
@@ -953,17 +727,7 @@ async function saveDraft() {
   white-space: nowrap;
 }
 
-.hint {
-  margin: 0;
-  font-size: 11px;
-  color: var(--faint);
-  line-height: 1.55;
-}
-
-/* Dialog bodies ------------------------------------------------------------ */
-
-.run-form,
-.editor {
+.run-form {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -971,20 +735,11 @@ async function saveDraft() {
   overflow-y: auto;
 }
 
-.editor-row {
-  display: flex;
-  gap: 10px;
-}
-
-/* The editor's fields are denser than a form's: a step row holds five of them
-   and the dialog is already 760px of columns. */
-.run-form :deep(.field),
-.editor :deep(.field) {
+.run-form :deep(.field) {
   gap: 5px;
 }
 
-.run-form :deep(.label),
-.editor :deep(.label) {
+.run-form :deep(.label) {
   font-size: 11px;
   letter-spacing: 0;
   text-transform: none;
@@ -996,8 +751,7 @@ async function saveDraft() {
   color: var(--muted);
 }
 
-.run-form :deep(.input),
-.editor :deep(.input) {
+.run-form :deep(.input) {
   padding: 6px 9px;
   font-size: 12px;
 }
@@ -1019,92 +773,5 @@ async function saveDraft() {
   margin: 0;
   font-size: 11.5px;
   color: var(--green);
-}
-
-.param-row {
-  display: grid;
-  grid-template-columns: 110px 1fr 1fr auto auto auto;
-  gap: 6px;
-  align-items: center;
-}
-
-/* The two checkboxes are the densest in the app: they share a row with three
-   inputs, so they take the quieter colour the editor uses for its captions. */
-.param-row :deep(.check) {
-  font-size: 11px;
-  color: var(--faint);
-}
-
-.step-editor {
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-/* Drag handle: rows are full of inputs, so only the grip starts a drag. */
-.step-grip {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  color: var(--faint);
-  cursor: grab;
-}
-
-.step-grip:active {
-  cursor: grabbing;
-}
-
-.step-editor.dragging {
-  opacity: 0.5;
-}
-
-/* Insertion line at the top of the step the drag would land on. */
-.step-editor.drop {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.step-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.step-fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.step-fields :deep(.input) {
-  flex: 1 1 160px;
-  min-width: 120px;
-}
-
-.step-fields .full {
-  flex: 1 1 100%;
-}
-
-/* 脚本步骤的本体输入：多行，等宽（技术数据），视觉与 .input 同一套变量。 */
-.script-value {
-  flex: 1 1 100%;
-  min-height: 72px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  padding: 7px 9px;
-  font-size: 11.5px;
-  font-family: var(--font-mono);
-  color: var(--text);
-  outline: 0;
-  resize: vertical;
-  transition: border-color var(--motion-base) var(--ease-out);
-}
-
-.script-value:focus {
-  border-color: var(--accent);
 }
 </style>

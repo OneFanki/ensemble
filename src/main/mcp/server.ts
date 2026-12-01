@@ -3136,7 +3136,7 @@ export class McpServer {
       {
         name: "save_flow",
         description:
-          "保存一个流程：一串在某个站点里可重复执行的步骤。动作步骤：navigate / fill / click / select / press / login / wait / read；script 步骤用一段 JS 做循环与条件的编排，能调用的只有动作原语（navigate / click / fill / select / press / hover / scroll / check / setFiles / drag / wait / read，不含 login 与 cdp）；另外有 cdp 步骤可以跑协议层命令，但它只允许「只作用于当前页面」的那一档，跨账号与影响整个浏览器的域一律拒绝，能用封装动作表达时不要用它。定位元素用 label（字段旁的标签）或 text（按钮上的字），selector 只作兜底。值里可以用 {{参数名}} 引用参数，read 步骤读到的内容可以给后续步骤用。保存时会校验，错误信息会指出第几步缺什么。",
+          "保存一个流程：一串在某个站点里可重复执行的步骤。动作按用途分组：导航（navigate 打开地址 / back 后退 / forward 前进 / reload 刷新，可清缓存）、交互（click 点击 / fill 整段填写 / type 逐字输入可提交 / select 选下拉 / press 按键含组合键 / hover 悬停 / scroll 滚动 / check 勾选 / drag 拖拽 / setFiles 上传文件 / dialog 应答弹窗）、读取（read 取文字或值 / readAttr 取属性 / readConsole 读控制台与页面错误（读完清空）/ readRequests 读已收集的接口请求（只读不空）/ snapshot 语义快照 / screenshot 截图 / evaluate 页面内 JS）、编排（wait 等条件 / login 填账号密码 / script 用一段 JS 做循环与条件，能调用的只有动作原语）、环境（viewport 固定分辨率 / device 设备预设 / emulation 时区·媒体·离线·地理），以及 cdp（原始协议命令，属于逃生口：只允许「只作用于当前页面」的那一档，跨账号与影响整个浏览器的域一律拒绝）。能用上面任一动作表达时不要用 cdp——cdp 绕开命中回读与弹窗处理，可读性也最差。定位元素用 label（字段旁的标签）或 text（按钮上的字），selector 只作兜底，nth 取同名命中里的第几个。值里可以用 {{参数名}} 引用参数（script 本体除外），read 家族步骤读到的内容可以给后续步骤用。保存时会校验，错误信息会指出第几步缺什么。",
         kind: "write",
         // 工具参数统一用带对象名的 id（flowId / bookmarkId / identityId / viewId /
         // siteId）：调用方手里同时有几种 id，裸 `id` 传错了对象只能得到一句
@@ -3177,24 +3177,48 @@ export class McpServer {
                 selector: string("CSS 选择器（兜底）"),
                 role: string("ARIA role"),
                 exact: { type: "boolean", description: "文字必须完全相等" },
+                nth: integer(
+                  "元素匹配多个时取第几个（0 起，负数从尾数）。流程不复用跨步骤句柄，需要「第二个同名按钮」时用它",
+                ),
                 note: string("这一步在做什么，写给人看"),
-                value: string("要填入的值，可用 {{参数}}"),
+                value: string(
+                  "文本载荷，含义随 action：fill / type 的输入内容、setFiles 的文件绝对路径（一行一个）、dialog 的 prompt 内容、evaluate 的页面内 JS 表达式、readAttr 的属性名（逗号分隔）、readRequests 的 URL 过滤（子串）、device 的预设名（留空表示清除）、emulation 的环境 JSON、script 的脚本本体。可用 {{参数}} 引用参数（script 本体除外，它直接读 vars 与 params）",
+                ),
                 url: string(
                   "navigate 的地址。绝对 http(s) 地址原样；以 / 开头时按站点根路径拼接（站点 baseUrl 带路径前缀时不会丢失，例如站点是 …/app 则 /list 落在 …/app/list）；其余相对段按 URL 常规解析，支持 ../ 上溯",
                 ),
                 option: string("select 要选的选项文字"),
                 key: string(
-                  "press 的按键：Enter / Escape / Tab / Backspace / Delete / ArrowUp / ArrowDown / ArrowLeft / ArrowRight / 空格",
+                  "press 的按键：单个按键用 Enter / Escape / Tab / Backspace / Delete / ArrowUp / ArrowDown / ArrowLeft / ArrowRight / 空格；组合键写成 Control+a、Control+Shift+s（修饰键 Alt / Control / Shift / Meta，别名 ctrl / cmd / option，放在前面，主键写在最后）",
                 ),
                 condition: {
                   type: "string",
                   enum: [...WAIT_CONDITIONS],
                   description: "wait 等什么",
                 },
-                expect: string("wait 要比对的文字（text / url / value）"),
-                timeoutMs: integer("wait 最多等多久，默认 5000"),
+                expect: string("wait 要比对的文字（text / url / value / response）"),
+                status: integer("wait response 要求的状态码；给了就精确匹配"),
+                timeoutMs: integer("wait 最多等多久，默认 5000；evaluate / script 是整段的预算"),
                 optional: { type: "boolean", description: "等待超时也继续" },
-                as: string("read 把结果存到的变量名"),
+                as: string(
+                  "结果存到的变量名：read / readAttr / readConsole / readRequests / snapshot / screenshot（落盘路径）/ evaluate / script",
+                ),
+                deltaX: integer("scroll 的横向滚轮像素，正数向右"),
+                deltaY: integer("scroll 的纵向滚轮像素，正数向下"),
+                checked: { type: "boolean", description: "check 的目标状态；省略表示勾选，false 表示取消" },
+                fromSelector: string("drag 起点的 CSS 选择器"),
+                fromText: string("drag 起点元素上的文字"),
+                toSelector: string("drag 终点的 CSS 选择器"),
+                toText: string("drag 终点元素上的文字"),
+                accept: {
+                  type: "boolean",
+                  description:
+                    "dialog 必填：true 点确定，false 点取消。没有默认值——对一个 confirm 来说省略就是「确定」",
+                },
+                ignoreCache: { type: "boolean", description: "reload 时绕过 HTTP 缓存（Ctrl+Shift+R）" },
+                width: integer("viewport 的目标宽度（CSS 像素，320–3840）"),
+                height: integer("viewport 的目标高度（CSS 像素，320–2160）"),
+                submit: { type: "boolean", description: "type 输入完按回车" },
                 method: string("cdp 步骤的 CDP 命令名，例如 DOM.setFileInputFiles"),
                 params: {
                   type: "object",

@@ -1211,6 +1211,25 @@ export function buildSelectExpression(target: TargetInput, option: string): stri
 }
 
 /**
+ * Reports a control's current value, for verifying a write actually landed.
+ *
+ * Deliberately not `buildReadExpression`: that one refuses password fields
+ * because its answer reaches the caller. Here the answer never leaves the main
+ * process — it is compared against what was just typed — so a password field
+ * can be verified without its contents escaping.
+ */
+export function buildInputValueExpression(target: TargetInput): string {
+  return `(() => {${HELPERS}
+    const found = resolveTarget(${targetSource(target)});
+    if (!found.el) return { ok: false, reason: found.reason };
+    const el = found.el;
+    const tag = el.tagName.toLowerCase();
+    if (tag !== "input" && tag !== "textarea") return { ok: false, reason: "not-a-field" };
+    return { ok: true, value: String(el.value ?? "") };
+  })()`;
+}
+
+/**
  * Reads a value out of the page for a flow's `read` step.
  *
  * It returns the text a person would see, not `outerHTML`: a flow substitutes
@@ -1252,7 +1271,6 @@ export function buildReadExpression(target: TargetInput): string {
 
 /** Scrolls a tab to the top; used to compare pages from a known position. */
 export const RESET_SCROLL_EXPRESSION = "(() => { window.scrollTo(0, 0); return true; })()";
-
 /** Waits for the document to reach a stable size, then reports it. */
 export function buildStabilityExpression(): string {
   return `(async () => {

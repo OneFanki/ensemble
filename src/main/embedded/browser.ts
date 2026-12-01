@@ -16,6 +16,7 @@ import {
   buildFileInputExpression,
   buildFindByLocatorExpression,
   buildFocusExpression,
+  buildInputValueExpression,
   buildReadExpression,
   buildSelectExpression,
   buildVisibilityExpression,
@@ -70,6 +71,7 @@ import { type AiPageContext, aiOriginOf } from "@shared/ai-policy";
 import {
   clampZoom,
   desktopUserAgent,
+  DEVICE_PRESETS,
   EMBEDDED_DEVTOOLS_DEFAULT,
   EMBEDDED_DEVTOOLS_GRIP,
   EMBEDDED_DEVTOOLS_HEAD,
@@ -117,6 +119,7 @@ import {
 } from "@shared/embedded";
 import {
   describeLoginOutcome,
+  flowFilePaths,
   type FlowRunResult,
   type FlowStep,
   type FlowStepResult,
@@ -934,6 +937,60 @@ function sameDocumentUrl(actual: string, expected: string): boolean {
   } catch {
     return actual === expected;
   }
+}
+
+/**
+ * The element target of a flow step, or undefined for steps that act on the page.
+ *
+ * Flow steps carry the locator fields inline (a flat shape is what a model
+ * writes comfortably), so "does this step point at an element" is a question
+ * about which fields are filled, not about whether a target object exists.
+ */
+function hasTargetInput(step: FlowStep): boolean {
+  return Boolean(step.label || step.selector || step.text || step.role);
+}
+
+/**
+ * One endpoint of a `drag` step.
+ *
+ * `fromSelector` / `fromText` are named exactly like the MCP tool's arguments so
+ * the same mental model works in both places. Selector wins when both are given,
+ * matching how `targetOf` resolves a step.
+ */
+function flowEndpoint(step: FlowStep, end: "from" | "to"): TargetInput {
+  const selector = end === "from" ? step.fromSelector : step.toSelector;
+  const text = end === "from" ? step.fromText : step.toText;
+  if (selector) return { selector };
+  if (text) return { text };
+  throw new Error(`drag 步骤缺少${end === "from" ? "起点" : "终点"}定位`);
+}
+
+/**
+ * Turns "an action opened a dialog mid-step" into a step failure.
+ *
+ * The page is blocked while a dialog is up, so carrying on to the next step
+ * would stall on the first evaluate and report a CDP timeout instead of naming
+ * the confirm that is actually waiting. The message tells the author which
+ * action to add next.
+ */
+function flowDialogError(dialog: DialogOpenedInfo["dialog"]): Error {
+  const text = String(dialog.message ?? "").slice(0, 200);
+  return new Error(
+    `页面弹出了 ${dialog.type} 弹窗（${text}），后面的步骤会卡住。下一步加一个 dialog 步骤回答它`,
+  );
+}
+
+/**
+ * A click's own line, with the dialog it opened named when there was one.
+ *
+ * The answer stays the click's own result — the step did what it said. Naming
+ * the dialog here is what tells the author the next step must be `dialog`.
+ */
+function dialogDetail(text: string | undefined, dialog?: DialogOpenedInfo["dialog"]): string {
+  const base = text ?? "";
+  if (!dialog) return base;
+  const message = String(dialog.message ?? "").slice(0, 80);
+  return `${base}${base ? "，" : ""}打开了 ${dialog.type} 弹窗「${message}」`;
 }
 
 /**
@@ -3375,9 +3432,13 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     if (tab.dialog && tab.dialog.blocksPage !== false) this.throwIfDialogOpen(tab);
     const target = normalizeEmbeddedUrl(url);
     if (!target) throw new Error("只支持 http(s) 地址");
-    // Where the page is before we ask it to move. A redirect off this address is
-    // arrival too, and the only way to tell "redirected" from "not yet moved" is
-    // to remember what was on screen.
+    /*
+     * 重新加载同一个地址时，地址比较在导航发生**之前**就为真——这是「流程第一步
+     * 导航到站点首页，而页面已经在那儿」的常见情形。解法不在 `whenReady` 里加
+     * 判据（那要靠猜事件时序），而是让流程步骤自己识别这种情况：已经在该地址
+     * 而且没在加载，就没有任何事要做，后续步骤直接作用在当前文档上。想刷新页面
+     * 是 `reload` 动作的职责，不是 `navigate` 的。
+     */
     const before = (() => {
       try {
         return tab.view.webContents.getURL();
@@ -3400,10 +3461,6 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       await tab.view.webContents.loadURL(target).catch(() => {
         // 拦截（did-fail-load）与加载失败都到这里；是不是拦截由下面的记录说话。
       });
-      // A flow's next step runs immediately after this, and a guest's `loadURL`
-      // resolves before the new document is ready — the first `wait` then matched
-      // the *old* page and the following `read` looked in the wrong document.
-      // Native views never showed this because their load settled first.
       if (this.options.guests) {
         await Promise.race([this.whenReady(tab, target, before), tab.unloadWait.promise]);
       }
@@ -5993,6 +6050,81 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     value: string,
     options: { clear?: boolean; submit?: boolean } = {},
   ): Promise<void> {
+    /*
+     * 写进去的内容要读回来确认，不能只凭命令返回成功。
+     *
+     * 实测：`Input.insertText` 偶发被页面丢掉——同一段序列里 `selectAll` 的
+     * 按键事件到达了页面（页面收到 keydown），随后那条 IME 提交却一个 input
+     * 事件都没产生，而我们此前照样回 ok。一次可见窗口的进出刚好落在提交与
+     * 播放之间时就会这样，从调用方看不出任何异常：流程继续往下跑，读到的却是
+     * 旧值。所以每轮都回读一次，值对不上就重来，重试几次仍不行就如实报错。
+     *
+     * 整段（含重试）必须在同一次「页面可见」窗口里完成：进出可见会重排版并
+     * 重置输入管线，上一步建立的焦点与选区到下一步就没了。
+     */
+    const run = () => this.verifiedTyping(tab, target, value, options);
+    if (this.options.guests && tab.cdp.runInputSequence) {
+      await tab.cdp.runInputSequence(run);
+      return;
+    }
+    await run();
+  }
+
+  /** 输入、回读、必要时重试；提交只在文本确实到位后才按回车。 */
+  private async verifiedTyping(
+    tab: TabRecord,
+    target: TargetInput,
+    value: string,
+    options: { clear?: boolean; submit?: boolean },
+  ): Promise<void> {
+    const reading = async (): Promise<string | undefined> => {
+      const read = await tab.cdp
+        .evaluate<{ ok: boolean; value?: string }>(buildInputValueExpression(target))
+        .catch(() => undefined);
+      return read?.ok ? (read.value ?? "") : undefined;
+    };
+    const clear = options.clear !== false;
+    // 先读旧值：判定「文字有没有真的进去」只能和它比，不能和预期值比——
+    // 页面自己会格式化输入（电话分隔符、金额补齐、maxlength 截断），
+    // 那些是正常行为，按「不等于预期」判失败会把它们一起打掉。
+    const previous = (await reading()) ?? "";
+    const expected = clear ? value : previous + value;
+    const attempts = 3;
+    let byKey = false;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      // 第一次用 IME 提交；回读发现它被丢弃，之后改走键盘管线（`char` 事件）。
+      if (attempt === 2) byKey = Boolean(tab.cdp.insertTextByKey);
+      // 重试前重新聚焦：丢掉的提交不会留下焦点，直接重发也落不到字段上。
+      if (attempt > 1) {
+        await tab.cdp.evaluate(buildFocusExpression(target)).catch(() => undefined);
+      }
+      await this.runTypingSteps(tab, target, value, { clear, byKey });
+      const after = await reading();
+      // 读不到值（非输入框）就没法验证，按旧行为放行。
+      if (after === undefined) break;
+      // 与预期完全一致，或虽然不是预期值但确实变了（页面改写过）都算成功；
+      // 只有「和写入前一模一样」才说明这次输入没被接收。
+      if (after === expected || after !== previous) break;
+      if (attempt === attempts) {
+        // 不回显值本身：这里可能是一个密码框，报错信息会进日志。
+        throw new Error(
+          `输入 ${attempts} 次后页面里的值没有变化（${describeTarget(target)}）` +
+            `——页面没有接收这次输入`,
+        );
+      }
+    }
+    if (options.submit) {
+      await this.withDialogHint(tab, () => tab.cdp.pressNamedKey("Enter"));
+    }
+  }
+
+  /** 一次输入序列的三步骤：指针开场、清空、写入。 */
+  private async runTypingSteps(
+    tab: TabRecord,
+    target: TargetInput,
+    value: string,
+    options: { clear?: boolean; byKey?: boolean },
+  ): Promise<void> {
     if (tab.cdp.requiresPointerBeforeTyping) {
       const point = await tab.cdp
         .elementPoint(buildElementPointExpression(target))
@@ -6005,10 +6137,11 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     // 输入与回车提交都可能触发页面的弹窗（input 处理器 alert、表单 confirm）：
     // 挂住的派发靠事件信号打断，DialogInterruptedError 向上交给动作方法换
     // 结构化返回。selectAll 的静默兜底不能吞掉它，所以这两个不套 catch。
-    await this.withDialogHint(tab, () => tab.cdp.insertText(value));
-    if (options.submit) {
-      await this.withDialogHint(tab, () => tab.cdp.pressNamedKey("Enter"));
+    if (options.byKey && tab.cdp.insertTextByKey) {
+      await this.withDialogHint(tab, () => tab.cdp.insertTextByKey!(value));
+      return;
     }
+    await this.withDialogHint(tab, () => tab.cdp.insertText(value));
   }
 
   async type(
@@ -6359,13 +6492,41 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       switch (step.action) {
         case "navigate": {
           const url = resolveFlowUrl(step.url ?? "", options.baseUrl);
-          await tab.view.webContents.loadURL(url).catch(() => {
-            // An error page is the feedback; the navigation itself did happen.
-          });
-          // The next step starts immediately; on a guest the old document is
-          // still the active context until the new one commits.
-          if (this.options.guests) await this.whenReady(tab, url);
-          this.syncTab(tab);
+          /*
+           * 已经在目标地址、也没在加载时，这一步什么都不用做。
+           *
+           * 流程的第一步几乎总是「打开站点首页」，而 `run_flow` 往往刚把页面
+           * 开到同一个地址。重发一次导航的代价不是白等——新文档会把前面步骤
+           * 的填写冲掉，而作者看到的是「填了没生效」。想刷新页面是 `reload`
+           * 的职责，`navigate` 到当前地址应当是一次空操作。
+           *
+           * 用主进程读到的地址与加载状态判断，不看页面：这条决策在派发任何命令
+           * 之前就要定下来。
+           */
+          const current = (() => {
+            try {
+              return tab.view.webContents.getURL();
+            } catch {
+              return "";
+            }
+          })();
+          if (current === url && !tab.view.webContents.isLoading()) {
+            return { detail: `${url}（已在该地址）` };
+          }
+          /*
+           * 走 `navigate()` 而不是直接 `loadURL`。
+           *
+           * 那个方法承载了 beforeunload 拦截的记录、真实弹窗的前置检查与加载
+           * 落定等待；直接 loadURL 时，被页面拦下的导航会静默继续，流程下一步
+           * 于是打在旧文档上——作者看到的是「填了没生效」，而不是「有个
+           * beforeunload 要你决定」。
+           */
+          const moved = await this.navigate(tabId, url);
+          if (moved.cancelled === "beforeunload") {
+            throw new Error(
+              "导航被页面的 beforeunload 拦下，页面停在原地址。先加一个 dialog 步骤（accept: true 离开）再重试",
+            );
+          }
           return { detail: url };
         }
         case "fill": {
@@ -6383,7 +6544,116 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
           // used to live here dispatched the same three events and then threw
           // the read-back away, so a flow could only ever say "clicked".
           const clicked = await this.click(tabId, target);
-          return { detail: clicked.text };
+          /*
+           * 弹窗在这里不判失败。
+           *
+           * 「点删除 → 应答 confirm」是最自然的一条流程，如果 click 一遇到弹窗
+           * 就抛错，这条路根本写不出来。真正该失败的是「上一步留了个弹窗、下一步
+           * 却不是 dialog」——那一处由循环在每步之前拦下，归因也更准。
+           */
+          return { detail: dialogDetail(clicked.text, clicked.dialog) };
+        }
+        case "type": {
+          // 与 fill 的差别只有一处：不清空已有内容。这条路径是给逐键联想与
+          // 输入校验用的（组件库常在这两个事件里查重），所以不能用整段替换。
+          const typed = await this.type(tabId, target, step.value ?? "", {
+            clear: false,
+            submit: step.submit === true,
+          });
+          if (typed.dialog) throw flowDialogError(typed.dialog);
+          return { detail: typed.secret ? "[redacted]" : step.value };
+        }
+        case "hover": {
+          const hovered = await this.hover(tabId, target);
+          if (hovered.dialog) throw flowDialogError(hovered.dialog);
+          return { detail: hovered.text };
+        }
+        case "scroll": {
+          const scrolled = await this.scroll(tabId, {
+            ...(hasTargetInput(step) ? { target } : {}),
+            ...(step.deltaX === undefined ? {} : { deltaX: step.deltaX }),
+            ...(step.deltaY === undefined ? {} : { deltaY: step.deltaY }),
+          });
+          if (scrolled.dialog) throw flowDialogError(scrolled.dialog);
+          /*
+           * `moved: false` 不是失败：滚到边界再滚、或者目标本来就在视野里都是
+           * 合法的结果。但把位移报出来，作者才看得出「这一步其实没动」。
+           */
+          const delta = scrolled.scrolled;
+          return {
+            detail: delta
+              ? `位移 ${Math.round(delta.x)},${Math.round(delta.y)}${scrolled.moved === false ? "（未移动）" : ""}`
+              : scrolled.moved === false
+                ? "未移动"
+                : undefined,
+          };
+        }
+        case "check": {
+          const desired = step.checked !== false;
+          const checked = await this.setChecked(tabId, target, desired);
+          if (checked.dialog) throw flowDialogError(checked.dialog);
+          return {
+            detail: `${desired ? "勾选" : "取消勾选"}${checked.changed === false ? "（已是该状态）" : ""}`,
+          };
+        }
+        case "drag": {
+          const from = flowEndpoint(step, "from");
+          const to = flowEndpoint(step, "to");
+          const dragged = await this.drag(tabId, from, to);
+          if (dragged.dialog) throw flowDialogError(dragged.dialog);
+          /*
+           * 拖拽的成功信号是页面收到了 drop，不是命令发完了。`dropped: false`
+           * 或落点偏离都意味着「看起来拖了、页面没接」，当成失败报出来，否则
+           * 后续步骤会在一个没排序的列表上继续跑。
+           */
+          if (dragged.dropped === false) {
+            throw new Error(`拖拽未被页面接收：${dragged.warning ?? "目标不接受放置"}`);
+          }
+          if (dragged.droppedAtTarget === false) {
+            throw new Error(`拖拽落点偏离终点：${dragged.warning ?? "坐标异常"}`);
+          }
+          return {
+            detail: `${dragged.fromText ?? dragged.fromTag ?? "起点"} → ${dragged.toText ?? dragged.toTag ?? "终点"}${dragged.reordered ? "（已重排）" : ""}`,
+          };
+        }
+        case "setFiles": {
+          const paths = flowFilePaths(step.value);
+          const uploaded = await this.setFiles(tabId, target, paths);
+          if (uploaded.dialog) throw flowDialogError(uploaded.dialog);
+          return { detail: `${uploaded.count ?? paths.length} 个文件` };
+        }
+        case "dialog": {
+          if (typeof step.accept !== "boolean") {
+            throw new Error("dialog 步骤需要 accept（true 确定 / false 取消）");
+          }
+          const answered = await this.handleDialog(tabId, {
+            accept: step.accept,
+            ...(step.value === undefined ? {} : { promptText: step.value }),
+          });
+          if (!answered.handled) {
+            /*
+             * 没有弹窗不是失败：页面可能自己关掉了它，或者这一步是给「可能有
+             * confirm」的页面写的。如实说一句，然后继续。
+             */
+            return { detail: answered.note ?? "没有待应答的弹窗" };
+          }
+          return { detail: `${answered.type ?? "弹窗"}：${step.accept ? "确定" : "取消"}` };
+        }
+        case "back":
+        case "forward": {
+          const before = tab.view.webContents.getURL();
+          if (step.action === "back") this.back(tabId);
+          else this.forward(tabId);
+          const landed = await this.settleNavigation(tab, before);
+          if (!landed) return { detail: "没有可前进/后退的历史" };
+          const after = tab.view.webContents.getURL();
+          return { detail: after };
+        }
+        case "reload": {
+          if (step.ignoreCache === true) this.hardReload(tabId);
+          else this.reload(tabId);
+          await this.settleNavigation(tab, tab.view.webContents.getURL());
+          return { detail: step.ignoreCache === true ? "刷新（清空缓存）" : "刷新" };
         }
         case "select": {
           const selected = await tab.cdp.evaluate<{
@@ -6401,8 +6671,22 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
           return { detail: selected.text };
         }
         case "press": {
-          await tab.cdp.pressNamedKey(step.key ?? "");
-          return { detail: step.key };
+          const key = (step.key ?? "").trim();
+          /*
+           * A chord goes through `pressKeys` (modifier down → main key →
+           * reverse release, plus Chromium's editing commands); a single name
+           * keeps `pressNamedKey`, which carries the text a keydown needs for
+           * Enter and Space. Deciding on the `+` is what keeps both semantics:
+           * routing `Enter` through `pressKeys` also worked, but it dropped the
+           * text payload the older path sends.
+           */
+          if (key.includes("+")) {
+            const pressed = await this.pressKeys(tabId, key);
+            if (pressed.dialog) throw flowDialogError(pressed.dialog);
+            return { detail: key };
+          }
+          await tab.cdp.pressNamedKey(key);
+          return { detail: key };
         }
         case "login": {
           const filled = await this.fillLogin(tabId);
@@ -6426,6 +6710,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
             condition: step.condition ?? "visible",
             ...(step.condition === "text" || step.condition === "url" ? {} : { target }),
             ...(step.expect ? { text: step.expect } : {}),
+            ...(step.status === undefined ? {} : { status: step.status }),
             timeoutMs: Math.min(stepBudget, remaining),
           });
           if (!outcome.ok && !step.optional) {
@@ -6453,6 +6738,135 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
             detail: step.as ? `${step.as} = ${read.value}` : read.value,
             value: read.value ?? "",
           };
+        }
+        case "readAttr": {
+          const names = (step.value ?? "")
+            .split(",")
+            .map((name) => name.trim())
+            .filter(Boolean);
+          const read = (await this.attributes(
+            tabId,
+            target,
+            names.length > 0 ? names : undefined,
+          )) as {
+            ok: boolean;
+            selector?: string;
+            value?: string;
+            text?: string;
+            secret?: true;
+            attributes?: Record<string, string | null>;
+          };
+          /*
+           * 与工具同一条脱敏规则：密码框只回答「这是密码」，内容不进流程变量，
+           * 因为变量会随 run_flow 的返回带出。
+           */
+          const value = read.secret
+            ? "[redacted]"
+            : names.length > 0
+              ? JSON.stringify(read.attributes ?? {})
+              : (read.value ?? read.text ?? "");
+          if (step.as) vars[step.as] = value;
+          return { detail: step.as ? `${step.as} = ${value}` : value, value };
+        }
+        case "readConsole": {
+          const activity = await this.readPageActivity(tabId);
+          const value = JSON.stringify({
+            url: activity.url,
+            title: activity.title,
+            logs: activity.logs.slice(-100),
+            requests: activity.recent.slice(0, 50),
+            inflight: activity.inflight,
+            dropped: activity.dropped,
+          });
+          if (step.as) vars[step.as] = value;
+          const failed = activity.logs.filter((line) => line.level === "error").length;
+          return {
+            detail: [
+              `${activity.logs.length} 行日志`,
+              failed > 0 ? `${failed} 条报错` : undefined,
+              `${activity.recent.length} 条请求`,
+              step.as ? `→ ${step.as}` : undefined,
+            ]
+              .filter(Boolean)
+              .join("，"),
+            value,
+          };
+        }
+        case "readRequests": {
+          const read = await this.readRequests(tabId, {
+            ...(step.value?.trim() ? { url: step.value.trim() } : {}),
+            ...(step.status === undefined ? {} : { status: step.status }),
+          });
+          const value = JSON.stringify(read);
+          if (step.as) vars[step.as] = value;
+          return {
+            detail: `${read.requests.length} 条请求${step.as ? ` → ${step.as}` : ""}`,
+            value,
+          };
+        }
+        case "snapshot": {
+          const snapshot = await this.snapshotDom(tabId);
+          const value = JSON.stringify(snapshot);
+          if (step.as) vars[step.as] = value;
+          return {
+            detail: `${snapshot.nodes.length} 个可见元素${snapshot.truncated ? "（已截断）" : ""}${step.as ? ` → ${step.as}` : ""}`,
+            value,
+          };
+        }
+        case "screenshot": {
+          const shot = await this.screenshot(tabId, {
+            ...(hasTargetInput(step) ? { target } : {}),
+            ...(step.timeoutMs === undefined ? {} : { timeoutMs: step.timeoutMs }),
+          });
+          if (step.as) vars[step.as] = shot.path;
+          return { detail: shot.path, value: shot.path };
+        }
+        case "evaluate": {
+          const outcome = await this.evaluate<unknown>(tabId, step.value ?? "", {
+            ...(step.timeoutMs === undefined ? {} : { timeoutMs: step.timeoutMs }),
+          });
+          const value = flowScriptValueToString(outcome);
+          if (step.as) vars[step.as] = value;
+          return {
+            detail: `${step.as ? `${step.as} = ` : ""}${value.slice(0, 200)}`,
+            value,
+          };
+        }
+        case "viewport": {
+          const size =
+            step.width !== undefined && step.height !== undefined
+              ? { width: step.width, height: step.height }
+              : null;
+          this.setViewport(tabId, size);
+          return { detail: size ? `${size.width}×${size.height}` : "恢复自适应" };
+        }
+        case "device": {
+          const name = step.value?.trim() ?? "";
+          const preset = name ? DEVICE_PRESETS.find((device) => device.name === name) : undefined;
+          if (name && !preset) {
+            throw new Error(
+              `不认识的设备 ${name}；可选 ${DEVICE_PRESETS.map((device) => device.name).join(" / ")}`,
+            );
+          }
+          const applied = await this.setDevice(tabId, preset ?? null);
+          return { detail: applied ? `设备 ${applied.name}` : "清除设备" };
+        }
+        case "emulation": {
+          const raw = step.value?.trim() ?? "";
+          if (!raw) throw new Error("emulation 步骤需要 value（环境 JSON）");
+          let parsed: {
+            timezone?: string | null;
+            mediaType?: string | null;
+            offline?: boolean | null;
+            geolocation?: { latitude: number; longitude: number; accuracy?: number } | null;
+          };
+          try {
+            parsed = JSON.parse(raw) as typeof parsed;
+          } catch {
+            throw new Error(`emulation 的 value 不是合法 JSON：${raw.slice(0, 80)}`);
+          }
+          const applied = await this.setEmulation(tabId, parsed);
+          return { detail: JSON.stringify(applied) };
         }
         case "script": {
           /*
@@ -6522,6 +6936,21 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       }
       const raw = steps[index] as FlowStep;
       const label = `第 ${index + 1} 步（${raw.action}）`;
+      /*
+       * 上一步留下的弹窗要在这里拦下。
+       *
+       * 弹窗打开期间页面是阻塞的，任何页内命令都会挂到超时，报出来的是
+       * 「CDP 没有响应」——和真正的原因差得很远。此刻唯一能答的是 dialog
+       * 步骤，所以当它缺席时当场报错，并点名弹窗内容。
+       */
+      if (tab.dialog && tab.dialog.blocksPage !== false && raw.action !== "dialog") {
+        return {
+          ok: false,
+          failedAt: index,
+          reason: `${label}：上一步打开了 ${tab.dialog.type} 弹窗「${String(tab.dialog.message ?? "").slice(0, 120)}」，页面正阻塞着，这一步执行不了。在它前面加一个 dialog 步骤回答弹窗`,
+          steps: results,
+        };
+      }
       let step: FlowStep;
       try {
         step = interpolateStep(raw, vars);
@@ -6618,17 +7047,42 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       fill: (target, value) => runStep({ ...asStep(target), action: "fill", value }),
       select: (target, option) => runStep({ ...asStep(target), action: "select", option }),
       press: (key) => runStep({ action: "press", key }),
-      hover: (target) => this.hover(tabId, this.targetOf(asStep(target))),
+      /*
+       * 这五个原语早期直接调 BrowserManager 的同名方法，因为那时它们还不是
+       * 流程步骤。现在都有了，就构造步骤走 `runStep`——同一条路径才能保证
+       * 弹窗报错、拖拽落点校验、上传路径解析在脚本里与直排步骤完全一致。
+       */
+      hover: (target) => runStep({ ...asStep(target), action: "hover" }),
       scroll: (options = {}) =>
-        this.scroll(tabId, {
-          ...(options.target ? { target: this.targetOf(asStep(options.target)) } : {}),
+        runStep({
+          action: "scroll",
+          ...(options.target ? asStep(options.target) : {}),
           ...(options.deltaX !== undefined ? { deltaX: options.deltaX } : {}),
           ...(options.deltaY !== undefined ? { deltaY: options.deltaY } : {}),
         }),
-      check: (target, desired) => this.setChecked(tabId, this.targetOf(asStep(target)), desired),
-      setFiles: (target, paths) => this.setFiles(tabId, this.targetOf(asStep(target)), paths),
-      drag: (from, to) =>
-        this.drag(tabId, this.targetOf(asStep(from)), this.targetOf(asStep(to))),
+      check: (target, desired) =>
+        runStep({ ...asStep(target), action: "check", checked: desired }),
+      setFiles: (target, paths) =>
+        runStep({ ...asStep(target), action: "setFiles", value: paths.join("\n") }),
+      drag: (from, to) => {
+        /*
+         * 端点只收 selector / text，与流程步骤的字段一致（`drag_browser_element`
+         * 也是这两对参数）。label / role 在拖拽里没有落点语义——拖的是坐标，
+         * 不是表单字段——所以给出明确的拒绝，而不是悄悄拖错元素。
+         */
+        const endpoint = (input: FlowScriptTarget, end: "from" | "to") => {
+          const target = typeof input === "string" ? { selector: input } : input;
+          const selector = target.selector;
+          const text = target.text;
+          if (selector || text) {
+            return end === "from"
+              ? { ...(selector ? { fromSelector: selector } : {}), ...(text ? { fromText: text } : {}) }
+              : { ...(selector ? { toSelector: selector } : {}), ...(text ? { toText: text } : {}) };
+          }
+          throw new Error("drag 的端点要用 selector 或 text 定位");
+        };
+        return runStep({ action: "drag", ...endpoint(from, "from"), ...endpoint(to, "to") });
+      },
       wait: (condition, expect, timeoutMs, target) =>
         runStep({
           ...(target ? asStep(target) : { action: "wait" }),
@@ -6650,13 +7104,51 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
 
   /** The element target of a step, or undefined for steps that act on the page. */
   private targetOf(step: FlowStep): TargetInput {
-    if (step.selector) return { selector: step.selector };
+    const nth = step.nth === undefined ? {} : { nth: step.nth };
+    if (step.selector) return { selector: step.selector, ...nth };
     return {
       ...(step.label ? { label: step.label } : {}),
       ...(step.text ? { text: step.text } : {}),
       ...(step.role ? { role: step.role } : {}),
       ...(step.exact ? { exact: true } : {}),
+      ...nth,
     };
+  }
+
+  /**
+   * Waits for a history move or a reload to land on a document.
+   *
+   * `back` / `forward` / `reload` return nothing — they hand the move to the
+   * webContents and return, which is right for a toolbar button (the UI shows a
+   * spinner) and wrong for a flow: the next step would run against the old
+   * document. There is also nothing to wait *for* when there was no history, so
+   * the first phase is a short poll for "did a load even start". If it did not,
+   * the caller gets `false` and says so in its detail.
+   */
+  private async settleNavigation(tab: TabRecord, fromUrl: string): Promise<boolean> {
+    const started = Date.now();
+    let loading = false;
+    while (Date.now() - started < 600) {
+      if (tab.view.webContents.isDestroyed()) return false;
+      if (tab.view.webContents.isLoading() || tab.view.webContents.getURL() !== fromUrl) {
+        loading = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    if (!loading) return false;
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      if (tab.view.webContents.isDestroyed()) return false;
+      if (!tab.view.webContents.isLoading()) {
+        this.syncTab(tab);
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    // 等不到也要继续：页面可能是一个长连接的存活页，报成功比报超时更有用。
+    this.syncTab(tab);
+    return true;
   }
 
   /**

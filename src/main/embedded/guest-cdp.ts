@@ -485,47 +485,51 @@ export class GuestCdp implements CdpExecutor {
     keyCode: number,
     modifiers: number,
   ): Promise<void> {
-    await this.ensureInputFocus();
-    const commands = EDIT_COMMANDS_BY_COMBO[`${modifiers}:${key}`];
-    const held = MODIFIER_KEYS.filter((entry) => (modifiers & entry.mask) !== 0);
-    for (const modifier of held) {
+    // 和 {@link runInputSequence} 同样的原因：开路由与按键必须在同一段可见窗口
+    // 里，分开做会让 nudge 打在隐藏的页面上——它返回成功，却不真正开路由。
+    await this.presented(async () => {
+      await this.ensureInputFocus();
+      const commands = EDIT_COMMANDS_BY_COMBO[`${modifiers}:${key}`];
+      const held = MODIFIER_KEYS.filter((entry) => (modifiers & entry.mask) !== 0);
+      for (const modifier of held) {
+        await this.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: modifier.key,
+          code: modifier.code,
+          windowsVirtualKeyCode: modifier.keyCode,
+          nativeVirtualKeyCode: modifier.keyCode,
+          modifiers,
+        });
+      }
       await this.send("Input.dispatchKeyEvent", {
-        type: "rawKeyDown",
-        key: modifier.key,
-        code: modifier.code,
-        windowsVirtualKeyCode: modifier.keyCode,
-        nativeVirtualKeyCode: modifier.keyCode,
+        type: "keyDown",
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
         modifiers,
+        // Editing commands ride the pipeline, same as the direct executor.
+        ...(commands ? { commands } : {}),
       });
-    }
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-      modifiers,
-      // Editing commands ride the pipeline, same as the direct executor.
-      ...(commands ? { commands } : {}),
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-      modifiers,
-    });
-    for (const modifier of [...held].reverse()) {
       await this.send("Input.dispatchKeyEvent", {
         type: "keyUp",
-        key: modifier.key,
-        code: modifier.code,
-        windowsVirtualKeyCode: modifier.keyCode,
-        nativeVirtualKeyCode: modifier.keyCode,
-        modifiers: modifiers & ~modifier.mask,
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
+        modifiers,
       });
-    }
+      for (const modifier of [...held].reverse()) {
+        await this.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: modifier.key,
+          code: modifier.code,
+          windowsVirtualKeyCode: modifier.keyCode,
+          nativeVirtualKeyCode: modifier.keyCode,
+          modifiers: modifiers & ~modifier.mask,
+        });
+      }
+    });
   }
 
   /**
@@ -571,9 +575,48 @@ export class GuestCdp implements CdpExecutor {
     }
   }
 
+  /**
+   * Runs a whole input sequence inside one visible window.
+   *
+   * A guest drops input on a page that is not on screen, but wrapping each
+   * command separately is worse than not wrapping: every present/un-present
+   * round trip relayouts the page and resets its input pipeline, so the focus
+   * and selection a previous command established are gone by the next one. The
+   * net effect was a sequence that reported success and typed nothing.
+   */
+  async runInputSequence(work: () => Promise<void>): Promise<void> {
+    await this.presented(async () => {
+      // 必须在可见窗口**里面**开路由。反过来（先 nudge 再 present）看起来只差
+      // 一行，实际是整类偶发失败的来源：`Input.dispatchMouseEvent` 打在隐藏的
+      // guest 上照样返回成功，于是 `pointerSeen` 被置上，而下一次 present 的
+      // 重排版又把输入管线重置回「没有指针」——nudge 已经用掉了，之后每一次
+      // insertText 都掉进黑 hole，调用方却收到 ok。两者都是异步的，谁先谁后
+      // 取决于页面此刻是否恰好可见，所以表现为间歇失败。
+      await this.ensureInputFocus();
+      await work();
+    });
+  }
+
   async insertText(text: string): Promise<void> {
-    await this.ensureInputFocus();
     await this.send("Input.insertText", { text });
+  }
+
+  /**
+   * 逐字符走键盘事件写入，`Input.insertText` 落空时的后备。
+   *
+   * `type: "char"` 是键盘管线上的文本事件，浏览器不需要 widget 处于「IME
+   * 目标」状态就会投递它——而这正是 `Input.insertText` 被静默丢弃时的状态。
+   * 每个码位单独一条，让页面看到的事件顺序与人逐字输入一致（受控组件按
+   * `input` 事件累积值，整段塞进去会让它们只看到最后一次）。
+   */
+  async insertTextByKey(text: string): Promise<void> {
+    for (const char of text) {
+      await this.send("Input.dispatchKeyEvent", {
+        type: "char",
+        text: char,
+        unmodifiedText: char,
+      });
+    }
   }
 
   async navigate(url: string): Promise<void> {
@@ -591,62 +634,69 @@ export class GuestCdp implements CdpExecutor {
    * is Chromium's own editing command and needs no synthetic text payload.
    */
   async selectAll(): Promise<void> {
-    await this.ensureInputFocus();
-    await this.send("Input.dispatchKeyEvent", {
-      type: "rawKeyDown",
-      key: "a",
-      code: "KeyA",
-      modifiers: 2,
-      windowsVirtualKeyCode: 65,
-      nativeVirtualKeyCode: 65,
-      commands: ["selectAll"],
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: "a",
-      code: "KeyA",
-      modifiers: 2,
-      windowsVirtualKeyCode: 65,
-      nativeVirtualKeyCode: 65,
+    // 与 `key` 同理：单独使用时也要有可见窗口，嵌套在输入序列里则复用外层。
+    await this.presented(async () => {
+      await this.send("Input.dispatchKeyEvent", {
+        type: "rawKeyDown",
+        key: "a",
+        code: "KeyA",
+        modifiers: 2,
+        windowsVirtualKeyCode: 65,
+        nativeVirtualKeyCode: 65,
+        commands: ["selectAll"],
+      });
+      await this.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        modifiers: 2,
+        windowsVirtualKeyCode: 65,
+        nativeVirtualKeyCode: 65,
+      });
     });
   }
 
   async key(key: string, code: string, keyCode: number): Promise<void> {
-    await this.ensureInputFocus();
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
+    await this.presented(async () => {
+      await this.ensureInputFocus();
+      await this.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
+      });
+      await this.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
+      });
     });
   }
 
   async pressNamedKey(name: string): Promise<void> {
     const key = KEY_TABLE[name];
     if (!key) throw new Error(`不支持的按键：${name}`);
-    await this.ensureInputFocus();
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key: key.key,
-      code: key.code,
-      windowsVirtualKeyCode: key.keyCode,
-      nativeVirtualKeyCode: key.keyCode,
-      ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: key.key,
-      code: key.code,
-      windowsVirtualKeyCode: key.keyCode,
-      nativeVirtualKeyCode: key.keyCode,
+    // 命名键可能单独成步（「按回车提交」），此时没有外层输入序列替它开可见
+    // 窗口；隐藏页面上按键会静默丢失，所以这里自己包一层。
+    await this.presented(async () => {
+      await this.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: key.key,
+        code: key.code,
+        windowsVirtualKeyCode: key.keyCode,
+        nativeVirtualKeyCode: key.keyCode,
+        ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
+      });
+      await this.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: key.key,
+        code: key.code,
+        windowsVirtualKeyCode: key.keyCode,
+        nativeVirtualKeyCode: key.keyCode,
+      });
     });
   }
 

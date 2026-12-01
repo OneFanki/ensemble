@@ -136,7 +136,29 @@ export interface CdpExecutor {
    * viewport's.
    */
   scrollAt(x: number, y: number, deltaX: number, deltaY: number): Promise<void>;
+  /**
+   * 把整段输入串成一次「页面可见」窗口。
+   *
+   * 输入是一串命令（聚焦 → 清空 → 提交文本 → 可选回车），其中每一步都必须
+   * 落在同一个可见周期里：每次进出可见状态都会让页面重新布局并重置输入管线，
+   * 前一步的选区与焦点随之失效，后面的提交就落空——而命令本身全部成功。
+   *
+   * 直接执行器（非 guest）没有「可见」这个概念，实现是直接跑 `work`。guest
+   * 把它包进一次 `presented()`。**不要在 `work` 里再调本接口**，会嵌套。
+   */
+  runInputSequence?(work: () => Promise<void>): Promise<void>;
   insertText(text: string): Promise<void>;
+  /**
+   * 逐字符走键盘事件管线写入文本，作为 `insertText` 的备用路径。
+   *
+   * `Input.insertText` 是 IME 提交：浏览器进程认为该 widget 此刻没有输入焦点
+   * 时，这条消息不报错、也不投递，页面一个 input 事件都收不到（实测：同一段
+   * 序列里 click 与 selectAll 的按键都到了页面，只有这一步消失）。键盘事件
+   * 走的是另一条路由，在同一状态下仍然可达，所以它能在此时把值写进去。
+   *
+   * 只作为后备：IME 提交对中文、长文本、输入法组合都更准确，主路径仍是
+   * `insertText`，仅在回读发现值没变化时才退到这里。   */
+  insertTextByKey?(text: string): Promise<void>;
   navigate(url: string): Promise<void>;
   key(key: string, code: string, keyCode: number): Promise<void>;
   /**

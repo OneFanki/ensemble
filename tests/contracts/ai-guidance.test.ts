@@ -135,8 +135,57 @@ describe("launch_* 只剩一个，且只管外部浏览器", () => {
   });
 });
 
-describe("resolve_browser_target 的存在与安全边界", () => {
-  const serverSource = read("src/main/mcp/server.ts");
+describe("SERVER_INSTRUCTIONS 要求 AI 主动沉淀流程", () => {
+  const text = instructionsText(read("src/main/mcp/server.ts"));
+
+  /**
+   * 这条指令存在的理由与它检查的东西一一对应：
+   *
+   * AI 默认的行为是「这次帮你点完就算了」，于是每换一个账号、每换一次会话，
+   * 同一串操作都要重新摸索一遍——而流程本来就是为这件事存在的（可复用资产）。
+   * 光有一个 `save_flow` 工具不够：模型不会主动去找一个没人要求它用的工具。
+   */
+  it("有一段写明「把刚走通的步骤存成流程」，且是主动行为而不是被要求才做", () => {
+    const paragraph = paragraphs(text).find((part) => part.includes("save_flow"));
+    expect(paragraph, "SERVER_INSTRUCTIONS 缺少流程沉淀段").toBeTruthy();
+    // 「不用等人要求」是这句的全部价值；少了它，模型只会照旧等指令。
+    expect(paragraph!).toMatch(/without being asked|主动/);
+    // 触发条件要说清，否则模型不知道什么时候该存。
+    expect(paragraph!).toMatch(/more than one page or account|again/);
+    // 参数化是「可复用」的实质：不做参数化，存下来的只是这一次的录屏。
+    expect(paragraph!).toContain("params");
+    expect(paragraph!).toContain("{{name}}");
+    // 先查重：近似重复的流程比没有更糟（跑错版本时没有人能一眼看出差别）。
+    expect(paragraph!).toContain("list_flows");
+    // 动作够用时不该退到逃生口。
+    expect(paragraph!).toMatch(/`?cdp`?/);
+  });
+});
+
+describe("SERVER_INSTRUCTIONS 要求 AI 收拾自己开的临时页面", () => {
+  const text = instructionsText(read("src/main/mcp/server.ts"));
+
+  /**
+   * 一次真实使用里，AI 为了「看一眼」连开了四个一次性干净会话的标签页，用完一个都没关，
+   * 标签条被它自己塞满。开页是 AI 侧成本最低的动作，所以它默认会一直开——这条指令是
+   * 唯一能纠正它的地方。
+   *
+   * 判据是「关闭」与「何时关」两件事都在同一段里说清，并给出保留的条件（后续轮次还要用），
+   * 否则模型会退到另一个极端：把需要留着的页面也关掉。
+   */
+  it("写明临时页用完就关，且说明什么时候可以留", () => {
+    const paragraph = paragraphs(text).find((part) => /Close a tab/.test(part));
+    expect(paragraph, "SERVER_INSTRUCTIONS 缺少临时页面清理段").toBeTruthy();
+    // 必须点名一次性的用途，否则「临时」没有可判断的边界。
+    expect(paragraph!).toMatch(/one-off|temporary/);
+    // 必须给出保留条件：只写「关掉」会让模型把有用的页面也关掉。
+    expect(paragraph!).toMatch(/still need|keep one/i);
+    // 说明代价，模型才会把它当成默认行为而不是可选项。
+    expect(paragraph!).toMatch(/clutter|clean up/i);
+  });
+});
+
+describe("resolve_browser_target 的存在与安全边界", () => {  const serverSource = read("src/main/mcp/server.ts");
   const block = () =>
     toolBlocks(serverSource).find((item) => /^ {8}name: "resolve_browser_target"/.test(item));
 

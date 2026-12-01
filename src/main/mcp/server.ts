@@ -100,41 +100,43 @@ const BIND_RETRY_DELAYS_MS = [300, 600, 1_200, 2_400, 4_800];
  *
  * Deliberately short. It is prepended to every session's context, so every
  * sentence must earn its place: the workflow (workspace → site → identity →
- * view), the two rules a model gets wrong when left to guess (which browser
- * surface does the work, and how a signed-in page is opened without hand
- * filling a login form), and where to look when unsure.
+ * view), the three rules a model gets wrong when left to guess (which browser
+ * surface does the work, how a signed-in page is opened without hand filling a
+ * login form, and that a worked-out sequence belongs in a flow rather than being
+ * repeated by hand), and where to look when unsure.
  */
 const SERVER_INSTRUCTIONS = [
   "Ensemble (同台) is a local multi-identity browser workbench for testing permission systems.",
-  "It stores sites and accounts (tool names say \"identity\"; each keeps its own sign-in state), views",
-  "(accounts in a grid), flows, and an embedded browser an AI can drive. Nothing leaves this machine.",
+  "It stores sites, accounts (tool names say \"identity\"; each has its own sign-in state), views,",
+  "flows, and an embedded browser an AI can drive. Nothing leaves this machine.",
   "",
-  "Typical order: create_site → create_identity (or create_identities) → open_browser_tab or",
-  "open_browser_view, then drive those pages with the browser tools (read_browser_page,",
-  "click_browser_element, type_browser_text, …).",
-  "Browser tools take tabId; pass the one you were handed. Omitted, it means the page you opened",
-  "most recently — never one the user is looking at.",
-  "To show a page to a person, or check it in a real browser, call launch_external_browser;",
-  "whose windows cannot be driven (close them with stop_external_browser) — all page work happens",
-  "in the embedded browser.",
+  "Order: create_site → create_identity → open_browser_tab, then drive that page with the browser",
+  "tools. They take tabId; omitted means the page you opened most recently — never one the user is",
+  "looking at. To show someone a page, or check a real browser, call launch_external_browser;",
+  "those windows cannot be driven (close with stop_external_browser), so page work happens in the",
+  "embedded browser.",
   "",
   "Signing in: do not hand-fill a login form; the account may already be stored.",
-  "open_browser_tab resolves the account by itself: identityId if given, else the first stored",
-  "account of the site matching the URL's origin (then siteId), and only a throw-away",
-  "clean session when nothing matches; its return value names the account used.",
-  "resolve_browser_target shows which accounts a URL maps to before opening it.",
+  "open_browser_tab resolves the account by itself — identityId, else the first stored account of",
+  "the site matching the URL's origin (then siteId); a throw-away clean session when nothing matches.",
+  "resolve_browser_target shows which accounts a URL maps to first.",
   "",
-  "Browser rules worth knowing up front:",
-  "- Pages the user opened in the default identity (the in-app browser's own, account-less pages)",
-  "  reject AI input until the user allows that origin. Reads, screenshots and tab switching",
-  "  always work.",
-  "- Locate elements by label (the text beside a field) or text (the words on a button) before",
-  "  reaching for a CSS selector; call read_browser_page first to see what is there.",
-  "- Use wait_browser_condition instead of sleeping: it polls in the page for visibility, text or URL.",
-  "- Credentials are write-only over MCP. Never ask for one back; there is no tool that returns it.",
+  "Browser rules:",
+  "- Pages the user opened in the default identity reject AI input until they allow that origin;",
+  "  reads, screenshots and tab switching always work.",
+  "- Locate by label or text before CSS; call read_browser_page first.",
+  "- Use wait_browser_condition instead of sleeping.",
+  "- Credentials are write-only over MCP; no tool returns one.",
+  "- Close a tab opened for a one-off look as soon as you are done — unused pages are clutter the",
+  "  user must clean up. Keep one only if later turns still need it.",
   "",
-  "When unsure which tool fits, call get_workspace_summary, or the list_* tools for the collection",
-  "you need.",
+  "Save what you worked out as a flow, without being asked: steps you ran on more than one page",
+  "or account, or expect to run again, belong in save_flow rather than being repeated by hand.",
+  "Declare varying parts as params ({{name}} in steps) so one flow answers a different question",
+  "each run; note each step, and check list_flows first — updating beats a near-duplicate. Use",
+  "`cdp` or `script` only when no same-named step fits.",
+  "",
+  "When unsure which tool fits, call get_workspace_summary or the list_* tools.",
 ].join("\n");
 
 type ToolKind = "read" | "write" | "run" | "danger";
@@ -3136,7 +3138,7 @@ export class McpServer {
       {
         name: "save_flow",
         description:
-          "保存一个流程：一串在某个站点里可重复执行的步骤。动作按用途分组：导航（navigate 打开地址 / back 后退 / forward 前进 / reload 刷新，可清缓存）、交互（click 点击 / fill 整段填写 / type 逐字输入可提交 / select 选下拉 / press 按键含组合键 / hover 悬停 / scroll 滚动 / check 勾选 / drag 拖拽 / setFiles 上传文件 / dialog 应答弹窗）、读取（read 取文字或值 / readAttr 取属性 / readConsole 读控制台与页面错误（读完清空）/ readRequests 读已收集的接口请求（只读不空）/ snapshot 语义快照 / screenshot 截图 / evaluate 页面内 JS）、编排（wait 等条件 / login 填账号密码 / script 用一段 JS 做循环与条件，能调用的只有动作原语）、环境（viewport 固定分辨率 / device 设备预设 / emulation 时区·媒体·离线·地理），以及 cdp（原始协议命令，属于逃生口：只允许「只作用于当前页面」的那一档，跨账号与影响整个浏览器的域一律拒绝）。能用上面任一动作表达时不要用 cdp——cdp 绕开命中回读与弹窗处理，可读性也最差。定位元素用 label（字段旁的标签）或 text（按钮上的字），selector 只作兜底，nth 取同名命中里的第几个。值里可以用 {{参数名}} 引用参数（script 本体除外），read 家族步骤读到的内容可以给后续步骤用。保存时会校验，错误信息会指出第几步缺什么。",
+          "保存一个流程：一串在某个站点里可重复执行的步骤。动作按用途分组：导航（navigate 打开地址 / back 后退 / forward 前进 / reload 刷新，可清缓存）、交互（click 点击 / fill 整段填写 / type 逐字输入可提交 / select 选下拉 / press 按键含组合键 / hover 悬停 / scroll 滚动 / check 勾选 / drag 拖拽 / setFiles 上传文件 / dialog 应答弹窗）、读取（read 取文字或值 / readAttr 取属性 / readConsole 读控制台与页面错误（读完清空）/ readRequests 读已收集的请求（只读不空）/ snapshot 语义快照 / screenshot 截图 / evaluate 页面内 JS）、编排（wait 等条件 / login 填账号密码 / script 用 JS 做循环与条件，只能调动作原语）、环境（viewport 固定分辨率 / device 设备预设 / emulation 时区·媒体·离线·地理）、cdp（原始协议命令，逃生口：只允许只作用于当前页面的那一档）。能用上面任一动作表达时不要用 cdp——它绕开命中回读与弹窗处理。定位用 label 或 text，selector 只作兜底，nth 取第几个。值里可用 {{参数名}} 引用参数（script 本体除外），read 家族的结果可给后续步骤用。保存时校验，错误信息点名第几步缺什么。",
         kind: "write",
         // 工具参数统一用带对象名的 id（flowId / bookmarkId / identityId / viewId /
         // siteId）：调用方手里同时有几种 id，裸 `id` 传错了对象只能得到一句
@@ -4269,7 +4271,7 @@ export class McpServer {
       {
         name: "list_browser_tabs",
         description:
-          "列出内置浏览器当前打开的标签页（id、所属账号、标题、地址、当前布局、是否静音/有声、休眠状态）。这些标签页是持续存在的，关掉应用之前不会消失，登录状态也保留。`clean: true` 的页面在一次性干净身份里：不属于任何账号、关闭即消失。其余页面由 `identityId` 指明属于哪个账号；没有 `identityId` 的在默认身份或自建身份里（`profileId` 省略即默认身份），登录状态是用户自己的。`active: true` 的是用户正在看的页面。`sleeping: true` 表示页面已被冻结省资源（DOM 与登录状态保留，任何操作会先自动唤醒）；醒着的页面带 `sleepExempt` 说明它为什么还没冻（如 \"on-stage-visible\" 用户正在看 / \"audible\" 正在出声 / \"ai-active\" AI 窗口未过 / \"policy\" 设了永不休眠）——两者都没有的页面下一轮扫描就会冻结。用它判断哪些闲置页在占资源，不需要时自行 close；views 里是已打开的视图（id 与 viewDefinitionId 都能传给要 viewId 的工具）。",
+          "列出内置浏览器当前的标签页（id、账号、标题、地址、布局、静音、休眠）。标签页持续存在，关掉应用前不会消失，登录状态保留。`clean: true` 的在一次性干净身份里（不属于任何账号，关闭即消失）；有 `identityId` 的属于该账号；都没有的在默认身份里。`active: true` 是用户正在看的页面。`sleeping: true` 表示已冻结省资源（DOM 与登录态保留，任何操作会先唤醒）；醒着的带 `sleepExempt` 说明为何还没冻（用户在看 / 在出声 / AI 刚操作过 / 设了永不休眠）。用它判断哪些闲置页在占资源；views 里是已打开的视图。",
         kind: "read",
         inputSchema: object({}),
         run: () => projectState(surface().state()),
@@ -4316,7 +4318,7 @@ export class McpServer {
       {
         name: "open_browser_tab",
         description:
-          "在内置浏览器里打开一个标签页，返回 tabId（与 id 同值；后续每个操作都传它）。你打开的页面不上台、不改变用户正在看的页面，所以省略 tabId 的意思是「你最近打开的那个页面」——同时开了几个页面时必须点名。用哪个账号按顺序决定：传 identityId 就用它（它的登录状态只属于它，与其他账号隔离）；不传时按地址归属——地址与某个已录入站点同源就用该站点的第一个账号，其次传了 siteId 就用该站点下第一个账号；都匹配不到才落在一次性干净身份里：未登录、不属于任何账号、关闭即消失。想在已录入站点的地址上看未登录的样子，传 clean: true，它跳过账号选择。最终用了谁，看返回值里的 identityId / identityName / resolvedBy。带账号打开时返回值里的 login 说明登录这一步的状态，页面在之后还可能被登录流程导航走：signed-in 已登录，页面就在要求的地址上；signing-in 未登录，正在自动填表并提交，之后回到要求的地址（用 wait_browser_condition 等 url 条件）；login-form 表单会填好但不提交（站点关着自动提交），点登录后要自己导航回去；unknown 站点没配登录检测，判断不了。页面落在自己的实例里，不占台上的格位、不打断用户正在看的内容；在台外照常可读可操作，闲置一段时间后自动休眠省资源，下次操作前会自动唤醒。不会弹系统窗口，也不会把应用提到前台。",
+          "在内置浏览器里打开一个标签页，返回 tabId（同 id，后续操作都传它）。页面不上台、不改变用户正在看的页面；省略 tabId 指你最近打开的那个，同时开了几个时必须点名。账号按序决定：传 identityId 就用它（登录态只属于它）；否则按地址归属到已录入站点同源的第一个账号，再次按 siteId 取该站点第一个账号；都匹配不到才落在一次性干净身份（未登录、关闭即消失）。要在已录入站点上看未登录的样子，传 clean: true 跳过账号选择。最终用了谁看 identityId / identityName / resolvedBy。带账号时返回值 login 说明登录状态：signed-in 已在该地址；signing-in 正在自动填表提交，之后回到该地址（用 wait_browser_condition 等 url）；login-form 表已填好未提交（站点关了自动提交），点登录后需自己导航回去；unknown 站点没配检测。页面在台外照常可读写，闲置会休眠、操作前自动唤醒；不弹系统窗口、不抢前台。",
         kind: "run",
         inputSchema: object({
           url: string(
@@ -4557,7 +4559,7 @@ export class McpServer {
       {
         name: "measure_browser_performance",
         description:
-          "测量页面当前的实际开销，回答「这个页面卡不卡」。指标与 Chrome 性能监视器同源。返回双口径：顶层 metrics/samples/from/to 是本次观察区间（durationMs）内的统计——负载被区间外的空闲稀释之前先看这里；recent.metrics 是缓冲区全窗口（默认约 20 秒）的统计，用来看趋势。每项给出均值、峰值、峰值出现的毫秒时刻（从各自窗口起点算）、最新值和样本数。默认观察 1 秒。采样在 AI 活动（任何作用于该页的工具调用）期间及结束后 15 秒内持续；之外的时间没有数据。CPU 均值高＝持续重负载，峰值高但均值低＝某一下卡顿；布局/秒与样式重算/秒的峰值说明那一下在反复排版。某项的 samples 为 0 表示这段窗口里还没有可用读数（刚启动采样，第一次读数无法差分出速率），不是页面空闲。逐点数据用 read_browser_performance。",
+          "测量页面当前的实际开销，回答「这个页面卡不卡」。指标与 Chrome 性能监视器同源。返回双口径：顶层 metrics/samples/from/to 是本次观察区间（durationMs）内的统计——负载被区间外的空闲稀释之前先看这里；recent.metrics 是缓冲区全窗口（默认约 20 秒）的统计，用来看趋势。每项给出均值、峰值与峰值时刻、最新值、样本数。默认观察 1 秒。采样在 AI 活动期间及结束后 15 秒内持续，之外没有数据。CPU 均值高＝持续重负载，峰值高但均值低＝某一下卡顿；布局/样式重算的峰值说明那一下在反复排版。samples 为 0 表示这段窗口还没有可用读数（刚开始采样，第一点无法差分），不是页面空闲。逐点数据用 read_browser_performance。",
         kind: "read",
         inputSchema: object({
           tabId: tabIdProp(),
@@ -4606,7 +4608,7 @@ export class McpServer {
       {
         name: "find_browser_element",
         description:
-          "按定位条件查找元素并返回可复用的句柄。定位给 selector / label / text / role 之一；收窄字段可选：hasText / hasNotText（元素自身文本包含或不包含某子串）、visible（true 只留可见、false 只留不可见）、nth（取第几个，0 起、负数从尾数）。text / role 匹配可交互元素与有自身文字的可见元素（纯容器不算）。返回 handleId、匹配总数 count 与全部匹配预览（标签、文本、可见性、位置）。之后这七个工具直接传 handle 就能操作：click_browser_element、hover_browser_element、type_browser_text、set_browser_checkbox、read_browser_element、check_browser_element_visible、wait_browser_condition；页面重渲染后句柄仍指向同一逻辑元素。其余工具（滚动、上传、截图等）不接受 handle。匹配多个且没有归属时会报「匹配 N 个」。timeoutMs 内一个匹配都没等到就报错，默认 5000 毫秒，上限 60000。",
+          "按定位条件查找元素并返回可复用的句柄。定位给 selector / label / text / role 之一；可收窄：hasText / hasNotText（元素自身文本包含 / 不包含）、visible（只留可见 / 只留不可见）、nth（第几个，负数从尾数）。text / role 只匹配可交互元素与有自身文字的可见元素。返回 handleId、总数 count 与全部匹配预览。接受 handle 的工具：click_browser_element、hover_browser_element、type_browser_text、set_browser_checkbox、read_browser_element、check_browser_element_visible、wait_browser_condition——其余（滚动、上传、截图）不接受。页面重渲染后句柄仍指向同一元素。匹配多个且无法归属时报「匹配 N 个」。timeoutMs 内无匹配即报错（默认 5000）。",
         kind: "read",
         inputSchema: object({
           tabId: tabIdProp(),
@@ -4631,7 +4633,7 @@ export class McpServer {
       {
         name: "click_browser_element",
         description:
-          "点击标签页里的一个元素。发送的是真实鼠标事件（不是脚本 click），因此会触发框架的事件处理。元素会先滚动到可见区域。定位优先用 text（按钮上的字）或 label（表单项的标签），比 CSS 选择器稳得多——组件库的 DOM 里位置选择器随渲染顺序变。也可以传 handle 复用 find_browser_element 的句柄（与定位字段二选一，可配 nth）：页面重渲染后句柄仍指向同一逻辑元素；句柄的定位命中多个且无法归属时报「匹配 N 个」。直连定位命中多个时仍点排名第一个，返回值里的 warning 会写明匹配数——要精确请改用 find_browser_element 收窄或给 nth。返回值里的 hit 以按下瞬间为准：onTarget 只在按下瞬间与松开后回读都不在目标上才为 false，hit.tag 是按下时实际接收按下的元素；hitAfter 是松开后的回读，页面在点击处理里替换过 DOM 时它与 hit 不同，这不代表点击没生效——先看 hit 再决定重试还是换目标，别盲目重试。点击触发 alert/confirm 弹窗时，返回体带 dialog（类型与内容）和 hint：点击已生效、页面在等弹窗应答，先按 hint 处理弹窗再继续，不要重试点击。",
+          "点击标签页里的一个元素。发真实鼠标事件（不是脚本 click），会先滚到可见区域。定位优先用 text（按钮上的字）或 label（表单项旁的标签），selector 只作兜底，nth 取同名命中里的第几个。也可传 handle 复用 find_browser_element 的句柄。命中多个时仍点第一个，返回值 warning 会写明匹配数。返回值 hit 是按下瞬间的命中（onTarget 为 false 说明没点到目标）；hitAfter 与 hit 不同只表示点击处理里换过 DOM，不代表没生效——先看 hit 再决定是否重试。点击触发 alert/confirm 时返回 dialog 与 hint：点击已生效，先应答弹窗，不要重试点击。",
         kind: "run",
         inputSchema: object({
           tabId: tabIdProp(),
@@ -4768,7 +4770,7 @@ export class McpServer {
       {
         name: "drag_browser_element",
         description:
-          "把一个元素拖到另一个元素上。发送的是真实鼠标事件：按下、六次中间移动、松开——一次跳到终点不是拖拽，页面的排序逻辑会当成点空了。起点与终点各用一对参数定位：fromSelector + fromText、toSelector + toText，每对里 CSS 选择器与元素文字二选一。用于拖拽排序、看板移动、拖动滑块。任一端定位命中多个时仍取排名第一个，返回值里的 warning 会写明匹配数。返回两端元素的标签与文字，可以据此确认拖的是不是想要的那两个；dropped 说明页面真的收到了 drop，dropAt 是 drop 的坐标，droppedAtTarget 为 false 或 dropped 为 false 时返回值里的 warning 会说明原因（目标不接受放置、元素不可拖拽等），此时别当成拖拽成功。reordered 为 true 表示起点元素在父容器里的位置变了——排序类页面的成功信号。",
+          "把一个元素拖到另一个元素上。发真实鼠标事件（按下、六次中间移动、松开）——一次跳到终点会被排序逻辑当成点空。起点终点各一对参数：fromSelector + fromText、toSelector + toText，每对二选一。用于拖拽排序、看板移动、滑块。任一端命中多个时取第一个并在 warning 写明。返回两端元素的标签与文字；dropped 说明页面真收到了 drop，为 false 或 droppedAtTarget 为 false 时 warning 会说明原因（目标不接受放置、元素不可拖拽），此时别当成成功。reordered 为 true 表示起点在父容器里的位置变了，是排序类页面的成功信号。",
         kind: "run",
         inputTarget: (args) => tabId(args),
         inputSchema: object(
@@ -4925,7 +4927,7 @@ export class McpServer {
       {
         name: "wait_browser_condition",
         description:
-          "在页面里等一个条件成立，最多等到 timeoutMs。条件：visible（元素出现且可见）、hidden（元素消失或被隐藏）、text（页面出现这段文字）、url（地址包含这段文字）、value（输入框的值变成这段文字）、network-idle（页面的 fetch / XHR 全部结束且安静了 quietMs）、load（document.readyState 变为 complete，即文档与子资源加载完毕）、response（已收集的请求里出现 URL 含 expect 的响应，可配 status 精确匹配状态码；只读不清空，与 read_browser_requests 共用同一批数据）。要比对的文字传 expect，或直接传 text。visible / hidden 用 selector / label / elementText / role 定位元素（text 是 elementText 的简写）；value 用它们定位输入框，要比对的值同样传 expect 或 text。visible / hidden / value 也可以传 handle 复用 find_browser_element 的句柄（与 selector / label / elementText / role 二选一，可配 nth）：句柄解析一次进轮询，页面重渲染后仍指向同一逻辑元素；句柄指向的元素被整个移出 DOM 时解析会报找不到，这种情况改用 selector 等（找不到即视为已隐藏）。轮询在页面内完成，一次调用即可，不要自己 sleep 再 read。network-idle 和 response 看不到跨域 iframe 的请求，也管不了长轮询——那种页面请改等具体元素。超时结果看 timedOutAt：page 表示条件确实没满足（reason 写明是 url-mismatch / text-absent 等），bridge 表示页面根本没按时答复（被节流或卡住），后者重试同样的条件通常还是一样。",
+          "在页面里等一个条件成立，最多等到 timeoutMs。条件：visible（元素出现且可见）、hidden（元素消失或被隐藏）、text（页面出现这段文字）、url（地址包含这段文字）、value（输入框的值变成这段文字）、network-idle（页面的 fetch / XHR 全部结束且安静了 quietMs）、load（document.readyState 变为 complete）、response（已收集的请求里出现 URL 含 expect 的响应，可配 status；只读不清空）。要比对的文字传 expect。visible / hidden 用 selector / label / elementText / role 定位（text 是 elementText 的简写），也可传 handle 复用句柄；value 用它们定位输入框。轮询在页面内完成，一次调用即可，不要自己 sleep 再 read。network-idle 与 response 看不到跨域 iframe，也管不了长轮询——那种页面改等具体元素。超时看 timedOutAt：page 表示条件确实没满足，bridge 表示页面没按时答复（被节流或卡住），后者重试通常无效。",
         kind: "read",
         inputSchema: object(
           {

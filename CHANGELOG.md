@@ -7,7 +7,7 @@
 
 ## [未发布]
 
-流程的动作从 10 种扩到 29 种，覆盖浏览器里所有已经封装的页面操作；流程编辑器的动作选择改为可搜索的分组列表，步骤多时能搜到某一步；顺带修掉三处流程编辑器的小毛病、一处「导航到当前地址时后续步骤打在旧页面上」的缺陷，以及一处「填写偶发报告成功但页面没变」的输入丢失。
+流程的动作从 10 种扩到 29 种，覆盖浏览器里所有已经封装的页面操作；流程编辑器的动作选择改为可搜索的分组列表，步骤多时能搜到某一步；AI 会把走通的步骤主动整理成可复用的流程；顺带修掉三处流程编辑器的小毛病、一处「导航到当前地址时后续步骤打在旧页面上」的缺陷，以及一处「填写偶发报告成功但页面没变」的输入丢失。
 
 ### 中文
 
@@ -17,6 +17,8 @@
 - **动作选择器可搜索、按组排列**，每个动作同时显示中文名与动作名。
 - **步骤搜索**：编辑器和详情页都能按关键词找步骤，命中行描边、其余淡化（不隐藏，保住上下文），显示「第 n / m 个」，回车跳下一个、Shift+回车跳上一个。
 - **流程的复用更完整**：参数插值覆盖了所有能填文字的字段（含拖拽的两端定位），同一个流程换一组参数就是另一次操作。
+- **AI 会主动把走通的步骤存成流程。** 同一串操作在多个页面或账号上跑过、或预期还要再跑时，它会自己整理成一条带参数的流程并存下来，不必每次都要求它存；保存前先查已有流程，能覆盖就更新而不是再存一份近似的。
+- **AI 会收拾自己开的临时页面。** 为了看一眼而开的标签页，用完就关，不再把标签条塞满；后续还要接着用的页面仍然保留。
 
 #### 修复
 
@@ -33,6 +35,8 @@
 - **A searchable, grouped action picker**, showing each action's name and its identifier.
 - **Step search** in both the editor and the detail pane: hits are outlined and the rest dimmed rather than hidden, with a match counter and Enter / Shift+Enter to walk them.
 - **Parameter substitution covers every text field**, so one flow with different parameters is a different run.
+- **The AI now saves sequences it worked out as flows on its own.** When the same steps have run against more than one page or account, or are expected to run again, it writes them down as a parameterized flow instead of repeating them by hand next time — checking existing flows first so it updates rather than saving a near-duplicate.
+- **The AI cleans up tabs it opened for a quick look.** A page opened only to check something is closed once it is done, instead of filling the tab strip; pages later steps still need are kept.
 
 #### Fixed
 

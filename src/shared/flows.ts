@@ -16,7 +16,13 @@
  *    `src/main/embedded/flow-script.ts`。
  * 3. 声明式步骤人能读、能改、能重排；script 步骤是编排者的工具，出现在
  *    流程里时也应当一眼看出它编排了哪几个原语。
+ *
+ * **动作集要与封装动作对齐。** 每个已在 `BrowserManager` 上封装的页面动作都有
+ * 一个同名的流程步骤；没有步骤的动作，写流程的人只能退到 `cdp` 或 `script`，
+ * 而那正是可读性最差、也最容易绕过命中回读与弹窗处理的两条路。新增封装动作时
+ * 一并在这里登记，`FLOW_ACTION_GROUPS` 是 UI 的分组顺序。
  */
+import { DEVICE_PRESETS, VIEWPORT_MAX_HEIGHT, VIEWPORT_MAX_WIDTH } from "./embedded";
 
 /**
  * `network-idle` joins the DOM conditions because a step is written as intent:
@@ -47,8 +53,15 @@ export type WaitCondition = (typeof WAIT_CONDITIONS)[number];
  * and meant for the cases the wrappers genuinely cannot express — setting a file
  * input, answering a dialog. Using it more than twice in one flow is the signal
  * that an action is missing from the wrappers.
+ *
+ * Order is load-bearing in one place only: `navigate` stays first and the
+ * original eight stay in their original order, because the zod refusal message
+ * is asserted as `只支持 navigate/fill/…`. New actions are appended in the
+ * groups they belong to, and `FLOW_ACTION_GROUPS` must cover this list exactly
+ * (a test pins that).
  */
 export const FLOW_ACTIONS = [
+  // 最初的动作集
   "navigate",
   "fill",
   "click",
@@ -57,14 +70,77 @@ export const FLOW_ACTIONS = [
   "login",
   "wait",
   "read",
-  /**
-   * 编排层：一段在 `node:vm` 里跑的 JS，调用动作原语完成循环与条件。
-   * 不暴露 `login`（走凭据路径）与 `cdp`（逃生口有自己的白名单与闸门）。
-   */
+  // 交互补充
+  "type",
+  "hover",
+  "scroll",
+  "check",
+  "drag",
+  "setFiles",
+  "dialog",
+  // 导航补充
+  "back",
+  "forward",
+  "reload",
+  // 读取补充
+  "readAttr",
+  "readConsole",
+  "readRequests",
+  "snapshot",
+  "screenshot",
+  "evaluate",
+  // 环境模拟
+  "viewport",
+  "device",
+  "emulation",
+  // 编排与逃生口
   "script",
   "cdp",
 ] as const;
 export type FlowAction = (typeof FLOW_ACTIONS)[number];
+
+/**
+ * 动作在界面上的分组与顺序。
+ *
+ * 29 个动作平铺成一个下拉已经不好找了；分组同时也是「这类动作用在哪一步」的
+ * 提示——导航类在开头、读取类在中间、环境类通常在准备阶段。分组只决定展示，
+ * 不影响执行：流程里的步骤顺序仍然由作者排。
+ */
+export const FLOW_ACTION_GROUPS = [
+  { id: "navigate", actions: ["navigate", "back", "forward", "reload"] },
+  {
+    id: "interact",
+    actions: [
+      "click",
+      "fill",
+      "type",
+      "select",
+      "press",
+      "hover",
+      "scroll",
+      "check",
+      "drag",
+      "setFiles",
+      "dialog",
+    ],
+  },
+  {
+    id: "read",
+    actions: [
+      "read",
+      "readAttr",
+      "readConsole",
+      "readRequests",
+      "snapshot",
+      "screenshot",
+      "evaluate",
+    ],
+  },
+  { id: "orchestrate", actions: ["wait", "login", "script"] },
+  { id: "env", actions: ["viewport", "device", "emulation"] },
+  { id: "raw", actions: ["cdp"] },
+] as const;
+export type FlowActionGroupId = (typeof FLOW_ACTION_GROUPS)[number]["id"];
 
 /**
  * script 步骤的脚本长度上限。
@@ -81,30 +157,73 @@ export interface FlowTarget {
   text?: string;
   role?: string;
   exact?: boolean;
+  /**
+   * 匹配多个时取第几个（0 起，负数从尾数）。
+   *
+   * 流程刻意不支持跨步骤复用的元素句柄：句柄会在导航或重渲染后失效，而流程
+   * 是一串可能隔几秒才走到的步骤，「第 3 步拿到的句柄第 7 步还能用吗」是一个
+   * 作者无法预测的隐性状态。按序号取是同一类需求的静态表达。
+   */
+  nth?: number;
 }
 
 export interface FlowStep extends FlowTarget {
   action: FlowAction;
   /** Shown in the UI and to the AI instead of re-deriving one from the fields. */
   note?: string;
-  /** Text to type; may contain `{{param}}` references. For `script`, the JS body itself. */
+  /**
+   * 文本载荷，含义随动作变化：`fill` / `type` 的输入内容、`setFiles` 的文件
+   * 路径（一行一个）、`dialog` 的 prompt 输入、`evaluate` 的页面内表达式、
+   * `readAttr` 的属性名（逗号分隔）、`readRequests` 的 URL 过滤、`device` 的
+   * 预设名、`emulation` 的环境 JSON、`script` 的脚本本体。
+   */
   value?: string;
   /** Absolute http(s) address, or a path resolved against the flow's site. */
   url?: string;
   /** Option text for a `select` step. */
   option?: string;
-  /** Key name for a `press` step: Enter, Escape, Tab, arrows, Backspace, Delete. */
+  /**
+   * Key for a `press` step: a name from `FLOW_KEYS`, or a chord such as
+   * `Control+a` (modifiers first, main key last).
+   */
   key?: string;
   /** Condition for `wait`. */
   condition?: WaitCondition;
   /** Text compared by a `wait` step. */
   expect?: string;
+  /** Exact HTTP status a `wait response` step requires. */
+  status?: number;
   /** Milliseconds for `wait`; defaults to 5000. For `script`, the whole body's budget. */
   timeoutMs?: number;
   /** A `wait` that is allowed to time out without failing the flow. */
   optional?: boolean;
-  /** Variable name a `read` or `script` step stores its result under. */
+  /** Variable name a `read` / `script` / read-family step stores its result under. */
   as?: string;
+  /** Wheel distance for `scroll`; a positive `deltaY` scrolls down. */
+  deltaX?: number;
+  deltaY?: number;
+  /** Target state for `check`; absent means "tick it". */
+  checked?: boolean;
+  /** `drag` start point, named like the tool's `fromSelector` / `fromText`. */
+  fromSelector?: string;
+  fromText?: string;
+  /** `drag` end point, named like the tool's `toSelector` / `toText`. */
+  toSelector?: string;
+  toText?: string;
+  /**
+   * Answer for a `dialog` step.
+   *
+   * Required rather than defaulting to `true`: answering a confirm is exactly the
+   * kind of irreversible choice a missing field must not decide on its own.
+   */
+  accept?: boolean;
+  /** `reload` with the HTTP cache bypassed (Ctrl+Shift+R). */
+  ignoreCache?: boolean;
+  /** `viewport` size in CSS pixels; both absent means "back to fit the cell". */
+  width?: number;
+  height?: number;
+  /** `type` presses Enter afterwards. */
+  submit?: boolean;
   /**
    * CDP method name for a `cdp` step, e.g. `DOM.setFileInputFiles`.
    *
@@ -164,21 +283,82 @@ const PRESS_KEYS = [
 
 export const FLOW_KEYS = PRESS_KEYS;
 
+/** 修饰键名，与 `BrowserManager.pressKeys` 接受的写法一致（含常用别名）。 */
+const MODIFIER_NAMES = new Set(["alt", "control", "ctrl", "meta", "cmd", "shift", "option"]);
+
+/**
+ * Whether a `press` step can dispatch this key.
+ *
+ * Two shapes: a name from `FLOW_KEYS`, or a chord written `Modifier+…+key` whose
+ * modifiers are Alt / Control / Shift / Meta (aliases ctrl, cmd, option) and
+ * whose main key is another `FLOW_KEYS` name or a single character. The space
+ * key is checked before trimming, because trimming turns it into an empty
+ * string and a chord splitter would drop it.
+ */
+export function isValidPressKey(key: string): boolean {
+  if (key === " ") return true;
+  const parts = key
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts.length === 1) return (FLOW_KEYS as readonly string[]).includes(parts[0] as string);
+  const main = parts[parts.length - 1] as string;
+  const modifiers = parts.slice(0, -1);
+  if (!modifiers.every((name) => MODIFIER_NAMES.has(name.toLowerCase()))) return false;
+  return (FLOW_KEYS as readonly string[]).includes(main) || main.length === 1;
+}
+
+/**
+ * Fields that may carry `{{variable}}`.
+ *
+ * Kept as one exported list because two places must agree: the run-time
+ * substitution and the save-time scan for undeclared names. When they drifted,
+ * a typo in a field the scan did not read was accepted at save time and then
+ * failed halfway through a run.
+ */
+export const FLOW_TEXT_FIELDS = [
+  "value",
+  "url",
+  "option",
+  "expect",
+  "label",
+  "text",
+  "selector",
+  "fromSelector",
+  "fromText",
+  "toSelector",
+  "toText",
+] as const;
+
 const VARIABLE = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/;
+const VARIABLE_REFERENCE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
 /** Replaces `{{name}}` with values. Unknown names are an error, not an empty string. */
 export function interpolate(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_match, name: string) => {
+  return template.replace(VARIABLE_REFERENCE, (_match, name: string) => {
     const value = vars[name];
     if (value === undefined) throw new Error(`流程里引用了未定义的变量：${name}`);
     return value;
   });
 }
 
+/**
+ * Whether a step's `value` is a template at all.
+ *
+ * A `script` step's body is JavaScript that already receives `vars` and `params`
+ * as objects, so `{{…}}` in it is a block statement, not a placeholder.
+ * Substituting there would rewrite the program.
+ */
+function payloadIsTemplate(step: FlowStep): boolean {
+  return step.action !== "script";
+}
+
 /** Runs interpolation over every string field of a step. */
 export function interpolateStep(step: FlowStep, vars: Record<string, string>): FlowStep {
   const out: FlowStep = { ...step };
-  for (const key of ["value", "url", "option", "expect", "label", "text", "selector"] as const) {
+  for (const key of FLOW_TEXT_FIELDS) {
+    if (key === "value" && !payloadIsTemplate(step)) continue;
     const current = out[key];
     if (typeof current === "string") out[key] = interpolate(current, vars);
   }
@@ -223,6 +403,25 @@ export function describeLoginOutcome(submitted?: boolean, missingFields?: string
     : "已填入；站点未开自动提交，需自行点击提交或开 update_site 的 autoSubmit";
 }
 
+/** The fields a read-family step stores its result under must be a variable name. */
+const READS_INTO_VARIABLE: readonly FlowAction[] = [
+  "read",
+  "readAttr",
+  "readConsole",
+  "readRequests",
+  "snapshot",
+];
+
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Files given to `setFiles`: absolute paths, one per line, blanks dropped. */
+export function flowFilePaths(value: string | undefined): string[] {
+  return (value ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 /**
  * Checks one step in isolation.
  *
@@ -233,6 +432,8 @@ export function validateStep(step: FlowStep, index: number): string[] {
   const problems: string[] = [];
   const at = `第 ${index + 1} 步`;
   const hasTarget = Boolean(step.label || step.selector || step.text || step.role);
+  const hasFrom = Boolean(step.fromSelector || step.fromText);
+  const hasTo = Boolean(step.toSelector || step.toText);
   switch (step.action) {
     case "navigate":
       if (!step.url?.trim()) problems.push(`${at}（navigate）需要 url`);
@@ -241,19 +442,62 @@ export function validateStep(step: FlowStep, index: number): string[] {
       if (!step.label && !step.selector) problems.push(`${at}（fill）需要 label 或 selector`);
       if (step.value === undefined) problems.push(`${at}（fill）需要 value`);
       break;
+    case "type":
+      // 逐字输入与 fill 的目标规则相同，区别在清空与否：fill 整段替换，
+      // type 接着已有内容打，用于触发输入框的逐键联想与校验。
+      if (!step.label && !step.selector) problems.push(`${at}（type）需要 label 或 selector`);
+      if (step.value === undefined) problems.push(`${at}（type）需要 value`);
+      break;
     case "click":
       if (!hasTarget) problems.push(`${at}（click）需要 label、text、selector 或 role`);
+      break;
+    case "hover":
+      if (!hasTarget) problems.push(`${at}（hover）需要 label、text、selector 或 role`);
+      break;
+    case "check":
+      if (!hasTarget) problems.push(`${at}（check）需要 label、text、selector 或 role`);
+      break;
+    case "scroll": {
+      const dx = step.deltaX ?? 0;
+      const dy = step.deltaY ?? 0;
+      if (dx === 0 && dy === 0) {
+        problems.push(`${at}（scroll）需要 deltaX 或 deltaY，且至少一个不为 0`);
+      }
+      break;
+    }
+    case "drag":
+      if (!hasFrom) problems.push(`${at}（drag）需要 fromSelector 或 fromText（起点）`);
+      if (!hasTo) problems.push(`${at}（drag）需要 toSelector 或 toText（终点）`);
+      break;
+    case "setFiles": {
+      if (!step.label && !step.selector) problems.push(`${at}（setFiles）需要 label 或 selector`);
+      if (flowFilePaths(step.value).length === 0) {
+        problems.push(`${at}（setFiles）需要 value（文件绝对路径，一行一个）`);
+      }
+      break;
+    }
+    case "dialog":
+      if (typeof step.accept !== "boolean") {
+        problems.push(`${at}（dialog）需要 accept（true 确定 / false 取消）`);
+      }
       break;
     case "select":
       if (!step.label && !step.selector) problems.push(`${at}（select）需要 label 或 selector`);
       if (!step.option?.trim()) problems.push(`${at}（select）需要 option`);
       break;
     case "press":
-      if (!step.key?.trim()) problems.push(`${at}（press）需要 key`);
-      else if (!(PRESS_KEYS as readonly string[]).includes(step.key))
-        problems.push(`${at}（press）不支持按键 ${step.key}`);
+      // 空格键 trim 之后就是空串，所以「有没有给」要按原值判，不能按 trim 后的判。
+      if (!step.key) problems.push(`${at}（press）需要 key`);
+      else if (!isValidPressKey(step.key))
+        problems.push(
+          `${at}（press）不支持按键 ${step.key}；单个按键用 ${FLOW_KEYS.join(" / ")}，组合键写成 Control+a`,
+        );
       break;
     case "login":
+    case "back":
+    case "forward":
+      break;
+    case "reload":
       break;
     case "wait":
       if (!step.condition) problems.push(`${at}（wait）需要 condition`);
@@ -273,6 +517,11 @@ export function validateStep(step: FlowStep, index: number): string[] {
         if (!hasTarget)
           problems.push(`${at}（wait ${step.condition}）需要 label、text 或 selector`);
       }
+      if (step.status !== undefined) {
+        if (!Number.isInteger(step.status) || step.status < 100 || step.status > 599) {
+          problems.push(`${at}（wait response）的 status 要是 100–599 的整数`);
+        }
+      }
       break;
     case "read":
       // `text` is allowed here but not on `fill`: reading a paragraph or a
@@ -280,9 +529,86 @@ export function validateStep(step: FlowStep, index: number): string[] {
       // typing into "the element whose text is X" has no sensible meaning.
       if (!hasTarget) problems.push(`${at}（read）需要 label、text、selector 或 role`);
       if (!step.as?.trim()) problems.push(`${at}（read）需要 as（变量名）`);
-      else if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(step.as))
+      else if (!VARIABLE_NAME.test(step.as))
         problems.push(`${at}（read）的 as 只能是字母、数字与下划线，且不能以数字开头`);
       break;
+    case "readAttr":
+      if (!hasTarget) problems.push(`${at}（readAttr）需要 label、text、selector 或 role`);
+      if (!step.as?.trim()) problems.push(`${at}（readAttr）需要 as（变量名）`);
+      break;
+    case "readConsole":
+      if (!step.as?.trim()) problems.push(`${at}（readConsole）需要 as（变量名）`);
+      break;
+    case "readRequests":
+      if (!step.as?.trim()) problems.push(`${at}（readRequests）需要 as（变量名）`);
+      break;
+    case "snapshot":
+      if (!step.as?.trim()) problems.push(`${at}（snapshot）需要 as（变量名）`);
+      break;
+    case "screenshot":
+      // 截图本身不改页面数据，`as` 存的是落盘路径；不给也照样截，只是拿不到路径。
+      break;
+    case "evaluate":
+      if (!step.value?.trim()) problems.push(`${at}（evaluate）需要 value（页面内表达式）`);
+      break;
+    case "viewport": {
+      const hasWidth = step.width !== undefined;
+      const hasHeight = step.height !== undefined;
+      if (hasWidth !== hasHeight) {
+        problems.push(`${at}（viewport）的 width 与 height 要成对给；都不给表示恢复自适应`);
+      } else if (hasWidth && hasHeight) {
+        if (
+          !Number.isInteger(step.width) ||
+          !Number.isInteger(step.height) ||
+          (step.width as number) < 320 ||
+          (step.height as number) < 320 ||
+          (step.width as number) > VIEWPORT_MAX_WIDTH ||
+          (step.height as number) > VIEWPORT_MAX_HEIGHT
+        ) {
+          problems.push(
+            `${at}（viewport）分辨率要是整数：width 320–${VIEWPORT_MAX_WIDTH}，height 320–${VIEWPORT_MAX_HEIGHT}`,
+          );
+        }
+      }
+      break;
+    }
+    case "device": {
+      const name = step.value?.trim() ?? "";
+      if (name && !DEVICE_PRESETS.some((device) => device.name === name)) {
+        problems.push(
+          `${at}（device）不认识的设备 ${name}；可选 ${DEVICE_PRESETS.map((d) => d.name).join(" / ")}，留空表示清除`,
+        );
+      }
+      break;
+    }
+    case "emulation": {
+      const raw = step.value?.trim() ?? "";
+      if (!raw) {
+        problems.push(`${at}（emulation）需要 value（环境 JSON，例如 {"timezone":"Asia/Tokyo"}）`);
+        break;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        problems.push(`${at}（emulation）的 value 不是合法 JSON`);
+        break;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        problems.push(`${at}（emulation）的 value 要是一个 JSON 对象`);
+        break;
+      }
+      const keys = Object.keys(parsed as Record<string, unknown>);
+      const allowed = ["timezone", "mediaType", "offline", "geolocation"];
+      if (keys.length === 0) problems.push(`${at}（emulation）至少要给一项`);
+      else {
+        const unknown = keys.filter((key) => !allowed.includes(key));
+        if (unknown.length > 0) {
+          problems.push(`${at}（emulation）不认识的键：${unknown.join("、")}；可用 ${allowed.join(" / ")}`);
+        }
+      }
+      break;
+    }
     case "cdp":
       // The tier is deliberately not checked here: save-time validation would
       // pass for a flow that the current setting cannot run, which is worse than
@@ -298,11 +624,16 @@ export function validateStep(step: FlowStep, index: number): string[] {
         problems.push(
           `${at}（script）的 value 超过 ${FLOW_SCRIPT_MAX_CHARS} 字符（当前 ${step.value.length}）`,
         );
-      if (step.as && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(step.as))
-        problems.push(`${at}（script）的 as 只能是字母、数字与下划线，且不能以数字开头`);
       break;
     default:
       problems.push(`${at} 的动作 ${String(step.action)} 不认识`);
+  }
+
+  // `as` 的格式对所有写入变量的动作统一检查，省得每个 case 各写一遍。
+  if (READS_INTO_VARIABLE.includes(step.action) || step.action === "script") {
+    if (step.as && !VARIABLE_NAME.test(step.as)) {
+      problems.push(`${at}（${step.action}）的 as 只能是字母、数字与下划线，且不能以数字开头`);
+    }
   }
   return problems;
 }
@@ -331,9 +662,14 @@ export function validateFlow(input: { params: FlowParam[]; steps: FlowStep[] }):
 
   input.steps.forEach((step, index) => {
     problems.push(...validateStep(step, index));
-    const referenced = [step.value, step.url, step.option, step.expect]
-      .filter((value): value is string => typeof value === "string")
-      .flatMap((value) => [...value.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)])
+    const referenced = FLOW_TEXT_FIELDS.filter(
+      (key) => key !== "value" || payloadIsTemplate(step),
+    )
+      .flatMap((key) => {
+        const value = step[key];
+        return typeof value === "string" ? [value] : [];
+      })
+      .flatMap((value) => [...value.matchAll(VARIABLE_REFERENCE)])
       .map((match) => match[1] as string);
     for (const name of referenced) {
       if (!known.has(name)) {
@@ -341,10 +677,14 @@ export function validateFlow(input: { params: FlowParam[]; steps: FlowStep[] }):
       }
     }
     if ((step.action === "read" || step.action === "script") && step.as) {
-      if (!VARIABLE.test(`{{${step.as}}}`) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(step.as)) {
+      if (!VARIABLE.test(`{{${step.as}}}`) && !VARIABLE_NAME.test(step.as)) {
         problems.push(`第 ${index + 1} 步的变量名 ${step.as} 不合法`);
       }
       known.add(step.as);
+    }
+    if (READS_INTO_VARIABLE.includes(step.action) && step.as) known.add(step.as);
+    if (step.action === "screenshot" || step.action === "evaluate") {
+      if (step.as) known.add(step.as);
     }
   });
   return problems;
@@ -391,10 +731,56 @@ export function summarizeStep(step: FlowStep): StepSummary {
       return { action: step.action, target: step.url ?? "" };
     case "fill":
       return { action: step.action, target, detail: step.value };
+    case "type":
+      return { action: step.action, target, detail: step.value };
     case "select":
       return { action: step.action, target, detail: step.option };
     case "click":
       return { action: step.action, target };
+    case "hover":
+      return { action: step.action, target };
+    case "scroll": {
+      const parts = [
+        step.deltaX ? `横向 ${step.deltaX}` : undefined,
+        step.deltaY ? `纵向 ${step.deltaY}` : undefined,
+      ].filter(Boolean);
+      return { action: step.action, target, detail: parts.join(" ") || undefined };
+    }
+    case "check":
+      return {
+        action: step.action,
+        target,
+        detail: step.checked === false ? "取消勾选" : "勾选",
+      };
+    case "drag": {
+      const from = step.fromText ?? step.fromSelector ?? "";
+      const to = step.toText ?? step.toSelector ?? "";
+      return { action: step.action, target: from, detail: to ? `→ ${to}` : undefined };
+    }
+    case "setFiles": {
+      const count = flowFilePaths(step.value).length;
+      return {
+        action: step.action,
+        target,
+        detail: count > 0 ? `${count} 个文件` : undefined,
+      };
+    }
+    case "dialog":
+      return {
+        action: step.action,
+        target: "",
+        detail: step.accept ? "确定" : "取消",
+      };
+    case "back":
+      return { action: step.action, target: "" };
+    case "forward":
+      return { action: step.action, target: "" };
+    case "reload":
+      return {
+        action: step.action,
+        target: "",
+        detail: step.ignoreCache ? "清空缓存" : undefined,
+      };
     case "press":
       return { action: step.action, target: step.key ?? "" };
     case "login":
@@ -409,6 +795,46 @@ export function summarizeStep(step: FlowStep): StepSummary {
       // The arrow matters: the value leaves the page and lands in a variable,
       // and a bare name beside "read" looks like the variable is the source.
       return { action: step.action, target, detail: step.as ? `→ ${step.as}` : undefined };
+    case "readAttr": {
+      const names = step.value?.trim();
+      const into = step.as ? `→ ${step.as}` : "";
+      return {
+        action: step.action,
+        target,
+        detail: [names || "文字与值", into].filter(Boolean).join(" ") || undefined,
+      };
+    }
+    case "readConsole":
+      return { action: step.action, target: "", detail: step.as ? `→ ${step.as}` : undefined };
+    case "readRequests":
+      return {
+        action: step.action,
+        target: step.value ?? "",
+        detail: step.as ? `→ ${step.as}` : undefined,
+      };
+    case "snapshot":
+      return { action: step.action, target: "", detail: step.as ? `→ ${step.as}` : undefined };
+    case "screenshot":
+      return { action: step.action, target, detail: step.as ? `→ ${step.as}` : undefined };
+    case "evaluate":
+      return {
+        action: step.action,
+        target: "",
+        detail: step.as ? `→ ${step.as}` : (step.value ?? "").slice(0, 40),
+      };
+    case "viewport":
+      return {
+        action: step.action,
+        target: "",
+        detail:
+          step.width !== undefined && step.height !== undefined
+            ? `${step.width}×${step.height}`
+            : "恢复自适应",
+      };
+    case "device":
+      return { action: step.action, target: "", detail: step.value?.trim() || "清除设备" };
+    case "emulation":
+      return { action: step.action, target: "", detail: step.value };
     case "cdp":
       return { action: step.action, target: step.method ?? "", detail: "原始 CDP" };
     case "script": {

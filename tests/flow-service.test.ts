@@ -205,6 +205,50 @@ describe("flow sanitising", () => {
     expect(result.flows[0]?.steps).toEqual([{ action: "click", text: "创建租户" }]);
   });
 
+  it("keeps an explicit false instead of reading it as absent", () => {
+    /*
+     * 布尔字段的清洗规则是「false 也要留」——`accept: false` 是「点取消」，
+     * `checked: false` 是「取消勾选」。丢掉之后运行时会退回默认方向，
+     * 对一个 confirm 来说那就是反着点。
+     */
+    const result = workspace([
+      {
+        id: "f1",
+        siteId,
+        name: "x",
+        steps: [
+          { action: "dialog", accept: false },
+          { action: "check", label: "记住我", checked: false },
+          { action: "reload", ignoreCache: true },
+        ],
+      },
+    ]);
+    expect(result.flows[0]?.steps).toEqual([
+      { action: "dialog", accept: false },
+      { action: "check", label: "记住我", checked: false },
+      { action: "reload", ignoreCache: true },
+    ]);
+  });
+
+  it("keeps every field the new actions carry", () => {
+    /*
+     * 逐字段白名单是最容易落后的一处：新加一个字段时，保存能过、运行也对，
+     * 只有重启之后它才没了。这条用例把整套新字段一起走一遍。
+     */
+    const steps = [
+      { action: "scroll", deltaX: 10, deltaY: 600 },
+      { action: "drag", fromSelector: "#a", fromText: "A", toSelector: "#b", toText: "B" },
+      { action: "press", key: "Control+a" },
+      { action: "wait", condition: "response", expect: "/api/save", status: 201 },
+      { action: "viewport", width: 390, height: 844 },
+      { action: "readAttr", label: "链接", value: "href", as: "href" },
+      { action: "emulation", value: '{"timezone":"Asia/Tokyo"}' },
+      { action: "click", text: "第二个", nth: 1 },
+    ];
+    const result = workspace([{ id: "f1", siteId, name: "x", steps }]);
+    expect(result.flows[0]?.steps).toEqual(steps);
+  });
+
   it("clamps a timeout that is out of range", () => {
     const result = workspace([
       {

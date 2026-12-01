@@ -405,23 +405,53 @@ function sanitizeFlows(input: unknown, siteIds: Set<string>): Flow[] {
           .filter((param) => param.name && param.label)
       : [];
 
+    /*
+     * 逐字段白名单拷贝：文件是手改也可能的，所以每个字段都要显式点名。
+     * 新增流程字段时必须同步这里，否则保存能过、重启后被静默丢掉——那种
+     * 「昨天还好好的」最难查。
+     */
     const steps: FlowStep[] = Array.isArray(record.steps)
       ? record.steps
           .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
           .map((item) => {
             const action = String(item.action ?? "") as FlowAction;
             const step: FlowStep = { action };
-            for (const key of ["selector", "label", "text", "role", "note", "value", "url", "option", "key", "expect", "as"] as const) {
+            for (const key of [
+              "selector",
+              "label",
+              "text",
+              "role",
+              "note",
+              "value",
+              "url",
+              "option",
+              "key",
+              "expect",
+              "as",
+              "fromSelector",
+              "fromText",
+              "toSelector",
+              "toText",
+            ] as const) {
               const value = item[key];
               if (typeof value === "string" && value.trim()) step[key] = value;
             }
-            if (item.exact === true) step.exact = true;
-            if (item.optional === true) step.optional = true;
-            if (typeof item.timeoutMs === "number" && Number.isFinite(item.timeoutMs)) {
-              step.timeoutMs = Math.min(Math.max(Math.trunc(item.timeoutMs), 100), 120_000);
+            for (const key of ["exact", "optional", "checked", "accept", "ignoreCache", "submit"] as const) {
+              if (typeof item[key] === "boolean") step[key] = item[key] as boolean;
+            }
+            for (const key of ["timeoutMs", "status", "deltaX", "deltaY", "width", "height", "nth"] as const) {
+              const value = item[key];
+              if (typeof value === "number" && Number.isFinite(value)) step[key] = Math.trunc(value);
+            }
+            if (step.timeoutMs !== undefined) {
+              step.timeoutMs = Math.min(Math.max(step.timeoutMs, 100), 120_000);
             }
             if (typeof item.condition === "string" && WAIT_CONDITIONS.includes(item.condition as WaitCondition)) {
               step.condition = item.condition as WaitCondition;
+            }
+            if (typeof item.method === "string" && item.method.trim()) step.method = item.method;
+            if (item.params && typeof item.params === "object" && !Array.isArray(item.params)) {
+              step.params = item.params as Record<string, unknown>;
             }
             return step;
           })

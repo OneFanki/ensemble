@@ -96,15 +96,16 @@ const flowTargetShape = {
   text: z.string().max(200).optional(),
   role: z.string().max(40).optional(),
   exact: z.boolean().optional(),
+  nth: z.number().int().min(-50).max(50).optional(),
 };
 
 /**
  * One flow step.
  *
- * The shape is deliberately flat: a discriminated union of eight variants would
- * read better in code and be worse for the one consumer that matters — a model
- * writing these steps from a tool schema. Every field is optional here and the
- * cross-field rules live in `validateFlow`, so a missing `value` produces
+ * The shape is deliberately flat: a discriminated union of thirty variants
+ * would read better in code and be worse for the one consumer that matters — a
+ * model writing these steps from a tool schema. Every field is optional here and
+ * the cross-field rules live in `validateFlow`, so a missing `value` produces
  * "第 2 步（fill）需要 value" instead of a zod path nobody can act on.
  */
 export const flowStepSchema = z.object({
@@ -124,13 +125,27 @@ export const flowStepSchema = z.object({
   value: z.string().max(FLOW_SCRIPT_MAX_CHARS * 2).optional(),
   url: z.string().max(2000).optional(),
   option: z.string().max(200).optional(),
-  key: z.string().max(20).optional(),
+  key: z.string().max(40).optional(),
   condition: z.enum(WAIT_CONDITIONS).optional(),
   expect: z.string().max(500).optional(),
+  status: z.number().int().min(100).max(599).optional(),
   timeoutMs: z.number().int().min(100).max(600_000).optional(),
   optional: z.boolean().optional(),
   // `read` 的结果与 `script` 的返回值都落在这里。
   as: z.string().max(60).optional(),
+  deltaX: z.number().int().min(-100_000).max(100_000).optional(),
+  deltaY: z.number().int().min(-100_000).max(100_000).optional(),
+  checked: z.boolean().optional(),
+  // `drag` 的两个端点，字段名与 MCP 的 `drag_browser_element` 一致。
+  fromSelector: z.string().max(500).optional(),
+  fromText: z.string().max(200).optional(),
+  toSelector: z.string().max(500).optional(),
+  toText: z.string().max(200).optional(),
+  accept: z.boolean().optional(),
+  ignoreCache: z.boolean().optional(),
+  width: z.number().int().min(320).max(3840).optional(),
+  height: z.number().int().min(320).max(2160).optional(),
+  submit: z.boolean().optional(),
   /**
    * Raw CDP escape hatch; see `FLOW_ACTIONS` for why it is a separate tier.
    *

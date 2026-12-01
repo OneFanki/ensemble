@@ -334,16 +334,14 @@ try {
       const dialog = document.querySelector('[role="dialog"].content');
       if (!dialog) return { dialog: false };
       const editors = [...dialog.querySelectorAll('.step-editor')];
-      // Which flow the detail pane had selected is not worth pinning; what
-      // matters is that a script row renders its action label and body field.
-      const scriptEditors = editors.filter(
-        (el) => el.querySelector('.select-trigger')?.textContent.trim() === "脚本",
-      ).length;
+      // 按行自身的动作标识找脚本步骤，而不是按动作选择器的文字或样式类名——
+      // 那两个随 UI 改版就会漂移，data-step-action 是这一行的语义。
+      const scriptEditors = editors.filter((el) => el.dataset.stepAction === 'script').length;
       return {
         dialog: true,
         steps: editors.length,
         scriptEditors,
-        hasScriptBody: Boolean(dialog.querySelector('.script-value')),
+        hasScriptBody: Boolean(dialog.querySelector("[data-field='step-body']")),
       };
     })()`);
     check(

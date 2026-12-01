@@ -312,6 +312,42 @@ try {
     recorded,
   );
 
+  /*
+   * 4b. 复用：同一个流程用另一组参数再跑一次，页面必须得到另一套结果。
+   *
+   * 这条与上面那条不是同一件事——上面证明「参数能进页面」，这条证明「参数是
+   * 每次运行给的，不是焊死在流程里的」。少了它，一个把值写进步骤的流程也能
+   * 通过上面所有断言。
+   */
+  const again = await tryCall("run_flow", {
+    id: flowId,
+    params: { tenant: "客户 C", kind: "标准版" },
+  });
+  check(
+    "the same flow runs again with another parameter set",
+    again.ok && again.value?.run?.ok === true,
+    again.ok ? { ok: again.value.run.ok, reason: again.value.run.reason } : again,
+  );
+  const againTab = again.ok ? again.value?.tabId : "";
+  await wait(900);
+  const againRendered = againTab
+    ? await call("evaluate_browser_page", {
+        tabId: againTab,
+        expression: `(() => ({
+          rows: [...document.querySelectorAll("#list li")].map((el) => el.textContent),
+          kind: document.getElementById("tkind").value,
+        }))()`,
+      })
+    : null;
+  const againRecorded = created.find((item) => item.name === "客户 C");
+  check(
+    "reuse produced a different result on a different page",
+    Boolean(againRendered?.rows?.includes("客户 C")) &&
+      !againRendered?.rows?.includes("客户 A") &&
+      againRecorded?.kind === "standard",
+    { rendered: againRendered, recorded: againRecorded },
+  );
+
   // 5. A failing step must stop the run and name the step.
   await call("save_flow", {
     id: flowId,
@@ -476,22 +512,22 @@ try {
     // A dropdown's list is teleported to <body> so a scrolling dialog cannot clip
     // it — which used to make the dialog read the click as "outside" and close,
     // throwing away the whole form. Choosing an option must keep the dialog.
+    // The step row's own dropdown is the action picker; the site select would
+    // have a single option in this workspace and prove nothing.
     const dropdown = await client.evaluate(`(async () => {
       const content = document.querySelector('[role="dialog"].content');
       if (!content) return { dialog: false };
-      // A step's action list, not the site picker: this workspace has one site,
-      // so the site select would have a single option and prove nothing.
-      const trigger = content.querySelector('.step-editor .select-trigger');
+      const trigger = content.querySelector('.step-editor .action-trigger');
       if (!trigger) return { dialog: true, trigger: false };
       const before = [...content.querySelectorAll('.step-editor')].length;
       trigger.click();
-      await new Promise((r) => setTimeout(r, 200));
-      const panel = document.querySelector('.select-panel');
-      const options = [...(panel?.querySelectorAll('.option') ?? [])];
+      await new Promise((r) => setTimeout(r, 250));
+      const panel = document.querySelector('.action-panel');
+      const options = [...(panel?.querySelectorAll('.action-option') ?? [])];
       const target = options.find((el) => !el.classList.contains('selected')) ?? options[0];
       const label = target?.textContent?.trim() ?? "";
       target?.click();
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 400));
       const still = document.querySelector('[role="dialog"].content');
       return {
         dialog: Boolean(still),
@@ -501,7 +537,7 @@ try {
         // Same dialog, still fully rendered: nothing was torn down and remounted.
         stepsAfter: [...(still?.querySelectorAll('.step-editor') ?? [])].length,
         stepsBefore: before,
-        panelClosed: !document.querySelector('.select-panel'),
+        panelClosed: !document.querySelector('.action-panel'),
       };
     })()`);
     check(

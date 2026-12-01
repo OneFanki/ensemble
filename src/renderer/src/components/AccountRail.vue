@@ -22,6 +22,7 @@ import {
   ChevronRight,
   ExternalLink,
   PictureInPicture2,
+  Snowflake,
   UsersRound,
   X,
 } from "lucide-vue-next";
@@ -559,9 +560,12 @@ function markAvatarBroken(instanceId: string): void {
         <!--
           状态挂在头像的角上，不占行宽。
 
-          它们本身 pointer-events: none：角标只有 6px，要求用户把指针停在一个角
-          上才能知道它什么意思，等于没解释。悬停说明因此挂在整条上，由 labelOf
+          它们本身 pointer-events: none：角标只有几像素，要求用户把指针停在一个
+          角上才能知道它什么意思，等于没解释。悬停说明因此挂在整条上，由 labelOf
           把状态句、完整账号名和冻结说明合成一层。
+
+          休眠用雪花而不是圆点：AI 状态也是同一位置上的一个小圆点，两者只靠颜色
+          （琥珀 / 灰）区分，一眼看过去分不出「AI 在动」和「这页冻住了」。
         -->
         <span
           v-if="!item.external && item.dot !== 'idle'"
@@ -569,12 +573,14 @@ function markAvatarBroken(instanceId: string): void {
           :class="item.dot"
           :data-ai-dot="item.dot"
         ></span>
-        <span
+        <Snowflake
           v-if="!item.external && item.freeze !== 'awake'"
+          :size="8"
           class="freeze-dot"
           :class="item.freeze"
           :data-freeze="item.freeze"
-        ></span>
+          aria-hidden="true"
+        />
       </button>
       </div>
 
@@ -947,24 +953,25 @@ function markAvatarBroken(instanceId: string): void {
  * collide: AI state is about the account, freeze state is about its pages, and a
  * row can honestly be both ("AI just opened it, and it has since gone to sleep").
  */
+/*
+ * 冻结标识：一朵雪花，不是圆点。
+ *
+ * 同一个角落上 AI 状态也是一个圆点，两者只靠颜色区分；雪花在形状上就不一样，
+ * 一眼能分出「这个实例睡着了」和「AI 刚动过它」。
+ *
+ * `partial` 用半透明表示「部分页面休眠」——圆点时代靠左半实心右半空心的渐变，
+ * 图标画不出那个，改成整体降低不透明度，语义一样是「不到全部」。
+ */
 .freeze-dot {
   position: absolute;
-  right: 3px;
-  bottom: 2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--text) 55%, transparent);
-  box-shadow: 0 0 0 1.5px var(--frame);
+  right: 1px;
+  bottom: 1px;
+  color: color-mix(in srgb, var(--text) 62%, transparent);
   pointer-events: none;
 }
 
 .freeze-dot.partial {
-  background: linear-gradient(
-    to right,
-    color-mix(in srgb, var(--text) 55%, transparent) 0 50%,
-    color-mix(in srgb, var(--text) 18%, transparent) 50% 100%
-  );
+  opacity: 0.5;
 }
 
 /*

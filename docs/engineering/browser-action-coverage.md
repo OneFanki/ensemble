@@ -146,13 +146,32 @@ Electron 45.2.1 上用真实页面测过：
 （方案 B）在 `node:vm` 的新 context 里跑一段 JS（≤10000 字符），脚本里能调用的
 **只有动作原语**：`navigate` / `click` / `fill` / `select` / `press` / `hover` /
 `scroll` / `check` / `setFiles` / `drag` / `wait` / `read`——**能力边界 = 工具集合**。
-脚本没有第二套动作实现：每个原语都构造回 `runFlow` 的单步执行器
-（`browser.ts` 的 `runStepAction`），所以 wait 的预算截断、read 的 vars 写入与
-直接排步骤完全一致；`hover` / `scroll` / `check` / `setFiles` / `drag` 还不是
-流程步骤，原语直接调 BrowserManager 上的同名方法（工具的唯一实现）。
+每个原语都构造回 `runFlow` 的单步执行器（`browser.ts` 的 `runStepAction`），所以
+wait 的预算截断、read 的 vars 写入、弹窗报错与拖拽落点校验与直接排步骤完全一致。
 
 刻意不暴露的两个：`login`（走凭据路径，编排脚本不得触碰）与 `cdp`（协议逃生口
 有自己的三档白名单与闸门，不经过脚本）。
+
+## 2.3 流程动作集与「不纳入」清单
+
+流程的动作集覆盖了本清单 §3 里全部已封装的页面动作。`FLOW_ACTIONS` 有 29 个，
+分六组（`FLOW_ACTION_GROUPS`，UI 下拉按它分组）：导航 4、交互 11、读取 7、
+编排 3、环境 3、逃生口 1。
+
+判据是「这一步是否作用于流程正在跑的那个页面」。按此判据排除的动作与理由：
+
+| 不纳入 | 理由 |
+| --- | --- |
+| `openTab` / `closeTab` / `activateTab` / `moveTab` / `popOut` / `dock` | 流程运行在一个页面上；中途切页会让「这串步骤作用于哪」失去意义。开页是 `run_flow` 的职责 |
+| `addInitScript` / `listInitScripts` / `removeInitScript` | 作用于未来的导航，是页面的设置而不是一步动作；流程里写它等于藏了一个跨步骤的副作用 |
+| 跨步骤元素句柄（`find_browser_element` 的 `handle`） | 句柄会在导航或重渲染后失效，而流程步骤可能隔几秒才走到。「第 3 步的句柄第 7 步还能用吗」是作者无法预测的隐性状态；用 `nth` 表达「第几个同名命中」 |
+| `fillForm`（一次填多个字段） | 多个 `fill` 步骤失败即停，效果相同而且逐字段可读、可重排 |
+| `launchExternalBrowser` / 窗口几何 / 托盘 | 不是页面动作 |
+| `evaluate` 之外的 `cancel_browser_script` | 中止一个正在跑的脚本，前提是「有个脚本在跑」——流程是同步的，走到这一步时没有那个前提 |
+
+**为什么这件事重要**：每个缺步骤的动作，作者都会用 `cdp` 或 `script` 补上，而这两条
+路绕开命中回读（点击到底落在哪个元素）、弹窗拦截、拖拽落点校验和上传的容器能力探测。
+流程的可读性也会一路下滑成「一堆 JSON」。
 
 **vm 的真实强度（诚实版）。** `node:vm` 不是对抗恶意代码的硬沙箱——这是 Node
 官方立场，而且实测成立：`globalThis.constructor.constructor("return process")`
@@ -368,3 +387,5 @@ MCP 工具（click_browser_element …）  ─┐
 - [x] 第四批动作（网络与环境模拟：`read_browser_requests` / `wait_browser_condition` 的 `load`·`response` 条件 / `set_browser_emulation` 的时区·媒体·离线·地理）
 - [x] 流程的 `cdp` 步骤类型 + 三档白名单（`core/cdp/flow-whitelist.ts`，`tests/flow-whitelist.test.ts` + `scripts/e2e-flow-cdp.mjs`）
 - [x] 流程的 `script` 步骤（编排层，方案 B；`main/embedded/flow-script.ts`，`tests/flow-script.test.ts` + `scripts/e2e-flow-script.mjs`）
+- [x] 流程动作集对齐封装动作面：29 个步骤（导航 4 / 交互 11 / 读取 7 / 编排 3 / 环境 3 / 逃生口 1），六个分组常量 `FLOW_ACTION_GROUPS`；脚本原语全部走回 `runStepAction`。`tests/flows.test.ts` + `scripts/e2e-flow-actions.mjs` 31/31 逐项断言页面真实变化
+- [x] 修「`navigate` 到当前同一地址时立刻误判到达」：`whenReady` 用文档 `performance.timeOrigin` 区分新旧文档。旧判据（地址对上 + 文档已解析）在导航发生前就为真，后续步骤于是打在即将被替换的文档上——表现为「填了没生效」，只在同地址重载时出现

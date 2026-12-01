@@ -5,6 +5,42 @@
 
 - 准备发版时，把 `package.json` 的 `version` 改掉，并在本文件顶部加一节 `## [x.y.z] - YYYY-MM-DD`；`scripts/release-notes.mjs` 会按版本号抽出这一节当作 Release 正文。
 
+## [未发布]
+
+流程的动作从 10 种扩到 29 种，覆盖浏览器里所有已经封装的页面操作；流程编辑器的动作选择改为可搜索的分组列表，步骤多时能搜到某一步；顺带修掉三处流程编辑器的小毛病、一处「导航到当前地址时后续步骤打在旧页面上」的缺陷，以及一处「填写偶发报告成功但页面没变」的输入丢失。
+
+### 中文
+
+#### 新增
+
+- **流程动作补齐到 29 种。** 之前只能表达打开地址、填写、点击、选择、按键、登录、等待、读取，其余操作只能写成「原始 CDP」或脚本——可读性最差的两条路。现在按用途分成六组：导航（打开 / 后退 / 前进 / 刷新）、交互（点击 / 填写 / 逐字输入 / 选择 / 按键 / 悬停 / 滚动 / 勾选 / 拖拽 / 上传文件 / 应答弹窗）、读取（文字 / 属性 / 控制台 / 接口请求 / 页面快照 / 截图 / 页面内表达式）、编排（等待 / 登录 / 脚本）、环境（固定分辨率 / 设备模拟 / 时区与离线）、以及仍保留的原始 CDP。按键支持组合键（`Control+a`、`Control+Shift+s`）。
+- **动作选择器可搜索、按组排列**，每个动作同时显示中文名与动作名。
+- **步骤搜索**：编辑器和详情页都能按关键词找步骤，命中行描边、其余淡化（不隐藏，保住上下文），显示「第 n / m 个」，回车跳下一个、Shift+回车跳上一个。
+- **流程的复用更完整**：参数插值覆盖了所有能填文字的字段（含拖拽的两端定位），同一个流程换一组参数就是另一次操作。
+
+#### 修复
+
+- **三个步骤按钮的提示都写着「添加步骤」。** 两个移动按钮的名称传错了，图标还是把「向右」旋转成「向上」得来的；现在它们分别叫「上移」「下移」，首行不能再上移、末行不能再下移。
+- **等待条件下拉少了两个选项。** 界面里只有 6 种，实际支持 8 种——「等加载完成」和「等接口返回」选不到，后者还缺状态码输入框。
+- **导航到当前地址时，后续步骤打在即将被替换的页面上。** 流程第一步通常是打开站点首页，而运行的页面往往已经在这个地址上；此时「地址对上了」在导航发生前就成立，于是等待立即通过、填写落在旧文档里，新文档加载完内容又回到初始值，表现是「填了没生效」。现在用文档自身的创建时间区分新旧文档。
+- **填写偶发「报告成功、页面没变」。** 浏览器偶尔会把那一次文本提交丢掉，而命令本身不报错——同一个流程连跑几次，会有一两次读到旧值。现在写完会回读字段确认，对不上就换一条输入路径重试，仍不行则明确报错，不再把没写进去的结果当成成功。
+
+### English
+
+#### Added
+
+- **Flows now have 29 actions**, covering every wrapped page operation: navigation (navigate / back / forward / reload), interaction (click / fill / type / select / press / hover / scroll / check / drag / upload / answer dialog), reading (text / attribute / console / requests / snapshot / screenshot / in-page expression), orchestration (wait / sign in / script), environment (fixed viewport / device / timezone and offline), plus the raw CDP escape hatch. Key presses accept chords such as `Control+a`.
+- **A searchable, grouped action picker**, showing each action's name and its identifier.
+- **Step search** in both the editor and the detail pane: hits are outlined and the rest dimmed rather than hidden, with a match counter and Enter / Shift+Enter to walk them.
+- **Parameter substitution covers every text field**, so one flow with different parameters is a different run.
+
+#### Fixed
+
+- **All three step buttons announced themselves as "Add step".** The two move buttons had the wrong label and used a rotated right arrow; they are now "Move up" / "Move down" and disable at the ends.
+- **The wait-condition list was missing two entries** — "wait for load" and "wait for a response" could not be chosen, and the latter had no status-code field.
+- **Navigating to the address a page was already on let the following steps run against the page being replaced.** The arrival check became true before the navigation started, so a wait passed instantly and a fill landed in the old document, which was then replaced — "I filled it and nothing happened". Arrival is now decided by the document's own creation time.
+- **A fill could report success while the page kept its old value.** The browser occasionally drops the text commit itself without reporting an error — running the same flow a few times, one or two runs read back the old value. A fill now reads the field back, retries over a second input path when the value did not change, and reports a clear failure instead of silently claiming success.
+
 ## [2.4.1] - 2026-11-28
 
 修掉两处让 AI 的页面在这里「看起来能用、实际测不准」的问题：页内动画与逐帧脚本在刚打开的页面上只有约 1fps，窗口最小化时的截图会返回一张空白图却说成功。

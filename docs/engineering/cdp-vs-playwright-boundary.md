@@ -219,17 +219,17 @@ Playwright 只驱动**它自己下载的浏览器版本**，不是系统已装�
 任何「慢操作」类流程（上传大文件、批量导入、长轮询）都必然失败，且上传其实仍在后台跑。
 这个值必须进 `run_flow` 的 inputSchema，由调用方指定。
 
-### 决策缺口 2：编排层锁死
+### 决策缺口 2：编排层锁死（已解决）
 
-`src/shared/flows.ts:35` 的 `FLOW_ACTIONS` 只有 8 个动作：
+`src/shared/flows.ts` 的 `FLOW_ACTIONS` 最初只有 8 个动作：
 
 ```
 navigate / fill / click / select / press / login / wait / read
 ```
 
-对比「写脚本」，缺的是：
+对比「写脚本」，当时缺的是：
 
-| 能力 | 现状 |
+| 能力 | 当时的现状 |
 | --- | --- |
 | 循环 | 无。N 个文件要么写 N 组步骤，要么 N 个参数 |
 | 条件分支 | 无。只有 `optional: true` 硬闯 |
@@ -237,11 +237,16 @@ navigate / fill / click / select / press / login / wait / read
 | HTTP 断言 | 无。`wait` 只能等 `network-idle`，拿不到状态码 |
 | 文件输入 | 无（见 P1） |
 
+**已按方案 B 落地**：`script` 步骤在 `node:vm` 里编排动作原语，原语 = 流程动作集；
+随后的改造把动作集从 10 个扩到 29 个（覆盖全部已封装的页面操作），表格里的五项现在
+分别由 `script`（循环 / 条件 / 计算）、`wait response` 的 `status`、`setFiles` 承接。
+明细见 [`browser-action-coverage.md`](./browser-action-coverage.md) §2.2–2.3。
+
 `flows.ts` 头部记录了拒绝脚本的三条理由，逐条评估：
 
 | 作者的理由 | 评估 |
 | --- | --- |
-| 脚本只能派发合成事件，本应用其他动作都走 `Input.dispatch*` | **成立且最重要**，不能为脚本放弃真实事件 |
+| 脚本只能派发合成事件，本应用其他动作都走 `Input.dispatch*` | **成立且最重要**，不能为脚本放弃真实事件。方案 B 正好满足：脚本只调原语，原语仍是真实输入 |
 | 共享工作区里的任意 JS 需要代码审查闸门 | 部分成立，但工具本身已分层（`kind: read/write/run/danger`） |
 | 人能读懂、能修、能重排步骤 | **与主要用法冲突**：AI 是主要作者，用户要的是「一句话执行」而非编辑 |
 

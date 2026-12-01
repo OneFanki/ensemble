@@ -109,7 +109,7 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 | `set_password` | write | — | 无。传 `siteId` 写站点默认密码，传 `identityId` 写账号自己的密码，两者给且只给一个。账号原本「继承站点密码」或「引用别的账号的密码」时，写完后改为使用自己的密码 | `{ ok, siteId }` 或 `{ ok, identityId, passwordMode?, note? }` |
 | `detach_identity_credentials` | write | — | 无。已经是独立账号时无变化 | 解除引用后的账号 |
 | `create_view` / `update_view` / `create_layout_preset` / `copy_view_to_site` | write | — | 无。`update_view` 改名称、成员、布局或槽位分配，只传要改的字段 | 视图或预设 |
-| `save_flow` / `save_bookmark` | write | — | 无。`save_flow` 的步骤值截断（同 `list_flows`）、超 60 步截到 60 并标 `stepsTruncated`；`save_bookmark` 的 `url` 必填（改名时也带当前地址），返回 `hasFavicon` 而非图标内容 | 保存后的对象 |
+| `save_flow` / `save_bookmark` | write | — | 无。`save_flow` 的步骤值截断（同 `list_flows`）、超 60 步截到 60 并标 `stepsTruncated`；步骤动作 29 种，按用途分六组（导航 / 交互 / 读取 / 编排 / 环境 / 逃生口），每个已封装的页面操作都有同名步骤，只有封装动作表达不了时才用 `cdp`。`save_bookmark` 的 `url` 必填（改名时也带当前地址），返回 `hasFavicon` 而非图标内容 | 保存后的对象 |
 | `export_identities` / `import_identities` / `preview_identities` | write / write / read | — | `export_identities` 只有传 `passphrase` 才带密码；返回值永不含明文 | 文件路径与数量 / 合并结果 / 预演结果 |
 | `delete_flow` / `delete_bookmark` / `delete_identity` / `delete_view` / `delete_site` | danger | — | 必须 `confirm: true`。`delete_site` 连带其下全部账号、视图与凭据 | `{ ok: true, deleted: id }` |
 
@@ -183,7 +183,7 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 | `type_browser_text` | run | 是 | 先聚焦、清空再逐字输入；密码框返回 `secret: true`。目标是 select 时直接报错，select 用 fill_browser_form。直连多匹配同 click（`warning`）。可用句柄（同 click） | `{ ok, selector, secret?, warning? }` |
 | `fill_browser_form` | run | 是 | 逐字段真实输入；select 字段按 option 文字或值精确匹配（trim 后全等，无子串），匹配不到进 `failed` 带原因与可选项；两个不同定位解析到同一控件时第二个进 `failed`，不串写。其余字段继续填。某字段定位多匹配时仍填第一个，该字段条目带 `warning` | `{ ok, filled: [{field, selector?, secret?, warning?}], failed: [{field, reason}] }` |
 | `fill_browser_login` | run | 是 | 密码留在主进程，跨域页面拒绝。失败不报错：`reason` 是原因码，`note` 用一句话说明原因与下一步 | `{ ok, submitted, missingFields }` 或 `{ ok: false, reason, note }` |
-| `run_flow` | run | 是 | 给 `tabId` 就在那个页面里跑；否则新开一个标签页（默认用该站点第一个账号，登录表单会自动填充）并在返回里给出它的 `tabId`。步骤失败即停并说明原因；`read` 步骤遇到密码框直接失败，凭据不进流程变量（变量会随返回带出）。`timeoutMs` 默认 120000、上限 600000，由调用方指定——慢操作必须显式给大一点。`wait` 步骤会被流程剩余预算截断，超时时报的是「流程超过 N 秒」而不是「条件没满足」。`script` 步骤在 vm 里编排动作原语（不含 login/cdp），整段受同一个预算约束，到点报「脚本超时」 | `{ flowId, tabId, identityId?, run }`；`run` 是每步结果与变量，用了原始 CDP 时多一个 `rawCdp` 列表，超过两次附带 `note` |
+| `run_flow` | run | 是 | 给 `tabId` 就在那个页面里跑；否则新开一个标签页（默认用该站点第一个账号，登录表单会自动填充）并在返回里给出它的 `tabId`。步骤失败即停并说明原因；`read` 步骤遇到密码框直接失败，凭据不进流程变量（变量会随返回带出）。`timeoutMs` 默认 120000、上限 600000，由调用方指定——慢操作必须显式给大一点。`wait` 步骤会被流程剩余预算截断，超时时报的是「流程超过 N 秒」而不是「条件没满足」。上一步留下的弹窗会在下一步之前拦下并点名内容（要应答就排一个 `dialog` 步骤）；`click` 打开了弹窗只记在 detail 里、不判失败。`script` 步骤在 vm 里编排动作原语（不含 login/cdp），整段受同一个预算约束，到点报「脚本超时」 | `{ flowId, tabId, identityId?, run }`；`run` 是每步结果与变量，用了原始 CDP 时多一个 `rawCdp` 列表，超过两次附带 `note` |
 | `evaluate_browser_page` | run | 是 | `timeoutMs` 默认 30000、上限 300000。超时返回 `{ timedOut: true, stillRunning: true }`，不是 `isError`。返回值超过 64KB 时拒绝返回（`isError` 说明缩法）——先在表达式里聚合或分页，再取小结果 | 表达式的值，或超时结构 |
 | `cancel_browser_script` | run | 是 | 发 `Runtime.terminateExecution`。只能打断正在执行的代码；停在 Promise 上的脚本之后仍会继续 | `{ ok, note }` |
 | `add_browser_init_script` | run | 是 | **对当前文档不生效**，从下一次导航起生效。脚本随标签页存在 | `{ ok, scriptId, affects: "next-navigation" }` |

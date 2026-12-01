@@ -597,20 +597,43 @@ Chrome 性能监视器一致。形状是**汇总而不是曲线**：模型读不
 ### 流程：把走通的操作存成资产
 
 MCP 另外暴露 4 个流程工具：`list_flows` / `save_flow` / `run_flow` / `delete_flow`，
-界面上对应 AI 记录页里的**流程**标签（`AiActivityPage.vue` 装着 `FlowsPage.vue`）。
-数据模型见
-`src/shared/flows.ts`，动作有 10 种：`navigate` / `fill` / `click` / `select` / `press` /
-`login` / `wait` / `read` / `script` / `cdp`。
+界面上对应 AI 记录页里的**流程**标签（`AiActivityPage.vue` 装着 `FlowsPage.vue`，
+编辑器是 `FlowEditorDialog.vue` + `FlowStepEditor.vue`）。数据模型见
+`src/shared/flows.ts`，动作 29 种，按 `FLOW_ACTION_GROUPS` 分成六组：
+
+| 组 | 动作 |
+| --- | --- |
+| 导航 | `navigate` / `back` / `forward` / `reload` |
+| 交互 | `click` / `fill` / `type` / `select` / `press` / `hover` / `scroll` / `check` / `drag` / `setFiles` / `dialog` |
+| 读取 | `read` / `readAttr` / `readConsole` / `readRequests` / `snapshot` / `screenshot` / `evaluate` |
+| 编排 | `wait` / `login` / `script` |
+| 环境 | `viewport` / `device` / `emulation` |
+| 逃生口 | `cdp` |
+
+**每个已封装的页面动作都有一个同名步骤。** 没有对应步骤的动作，写流程的人只能退到
+`cdp` 或 `script`，而那条路会绕开命中回读、弹窗处理与拖拽落点校验——可读性也最差。
+新增封装动作时一并在这里登记；`FLOW_ACTION_GROUPS` 必须恰好覆盖 `FLOW_ACTIONS`
+（由 `tests/flows.test.ts` 钉住）。**不纳入流程的动作及理由**见
+`docs/engineering/browser-action-coverage.md` §2.3。
 
 **动作层是步骤，编排层才是脚本。** 每个动作都走 `Input.dispatch*` 这条真实输入管线；
 `script` 步骤只做编排——循环、条件、从读到的值推导下一步——它在 `node:vm` 里跑，
 能调用的只有动作原语（不含 `login` 与 `cdp`），能力边界就是工具集合，执行器见
-`src/main/embedded/flow-script.ts`（vm 强度的诚实说明在其文件头）。`read` 动作把
-页面文字收进 `{{变量}}` 供后续步骤使用。
+`src/main/embedded/flow-script.ts`（vm 强度的诚实说明在其文件头）。脚本原语与直排
+步骤走同一个执行器，不是两套实现。
 
+- **流程是模板，不是宏**：`params` 声明参数，步骤里用 `{{name}}` 引用，每次运行
+  （界面弹窗或 `run_flow` 的 `params`）给不同的值；`read` 家族与 `script` 的 `as`
+  把页面读到的内容接给后续步骤。插值覆盖 `FLOW_TEXT_FIELDS` 里的全部文本字段，
+  保存时的变量扫描用同一份清单——两处各写一份时，扫描漏掉的字段会等到跑到一半才炸。
+  `script` 本体不参与插值：那段是 JS，`{{…}}` 在那里是块语句。
 - **参数与变量在保存时校验**：未定义的 `{{name}}`、缺 `value` 的 `fill`、不认识的键名都在
   `saveFlow` 拒绝，消息点名第几步——这些字符串直接给到要改它的 AI。校验放在
   `service.saveFlow` 里，界面、IPC、MCP 三条入口共用同一套规则。
+- **弹窗归 dialog 步骤**：上一步留下的弹窗由循环在下一步之前拦下并点名内容；`click`
+  打开了弹窗只记在 detail 里、不判失败——「点删除 → 应答 confirm」是最常见的一条流程。
+- **`back` / `forward` / `reload` 等加载落定才返回**：它们本身是即发即返的，流程的
+  下一步会因此打到旧文档。
 - **失败即停**：某一步失败返回 `failedAt` 与原因，后面的步骤不跑，避免写进半套数据；
   标了 `optional` 的步骤例外。
 - **打开标签页只有一条实现**（`openFlowTab`）：IPC 与 MCP 都调它，否则会出现

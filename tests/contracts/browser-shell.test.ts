@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
 /**
  * The active tab and the toolbar are one surface.
@@ -28,7 +29,7 @@ const BROWSER = readFileSync(
   join(process.cwd(), "src", "renderer", "src", "components", "BrowserPage.vue"),
   "utf8",
 );
-const MAIN = readFileSync(join(process.cwd(), "src", "main", "index.ts"), "utf8");
+const MAIN = readTreeSources("src/main", [".ts"]);
 const SETTINGS = readFileSync(
   join(process.cwd(), "src", "renderer", "src", "components", "SettingsPage.vue"),
   "utf8",

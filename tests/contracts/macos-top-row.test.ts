@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
 /**
  * macOS 的红绿灯画在窗口首行左端，悬浮在应用自己的内容之上。
@@ -28,7 +29,7 @@ import { describe, expect, it } from "vitest";
  * macOS 实机复核过）。
  */
 const ROOT = process.cwd();
-const MAIN = readFileSync(join(ROOT, "src", "main", "index.ts"), "utf8");
+const MAIN = readTreeSources("src/main", [".ts"]);
 const TOKENS = readFileSync(join(ROOT, "src", "renderer", "src", "styles", "tokens.css"), "utf8");
 const BROWSER = readFileSync(
   join(ROOT, "src", "renderer", "src", "components", "BrowserPage.vue"),

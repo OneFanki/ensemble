@@ -27,7 +27,7 @@ describe("quit on window close contract", () => {
   });
 
   it("guards the window close handler with a quitting flag", () => {
-    expect(source).toMatch(/mainWindow\.on\("close"[\s\S]*?if \(quitting\) return;/);
+    expect(source).toMatch(/mainWindow\.on\("close"[\s\S]*?if \(ctx\.quitting\) return;/);
     expect(source).toMatch(/event\.preventDefault\(\)/);
   });
 });

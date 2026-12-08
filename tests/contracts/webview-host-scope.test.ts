@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
 /**
  * `webviewTag` is a capability switch, and it sits only on windows that host
@@ -18,10 +17,7 @@ import { describe, expect, it } from "vitest";
  * where the nodes live, off everywhere else, and the manager is installed
  * before the renderer can parse its first `<webview>`.
  */
-const MAIN = readFileSync(join(process.cwd(), "src", "main", "index.ts"), "utf8").replace(
-  /\r\n/g,
-  "\n",
-);
+const MAIN = readTreeSources("src/main", [".ts"]);
 
 describe("webview hosting is scoped to the windows that host pages", () => {
   it("enables the tag on the window that hosts the browser surface", () => {
@@ -29,7 +25,11 @@ describe("webview hosting is scoped to the windows that host pages", () => {
   });
 
   it("enables the tag only on the main window and the popout container", () => {
-    const declared = MAIN.match(/webviewTag:\s*(true|false)/g) ?? [];
+    // 只统计代码行：文档注释里引用的字面量（如 embedded/popout.ts 的说明）不算声明。
+    const code = MAIN.split("\n")
+      .filter((line) => !/^\s*\*/.test(line))
+      .join("\n");
+    const declared = code.match(/webviewTag:\s*(true|false)/g) ?? [];
     // 主窗口与拆出窗口各一处；overlay、focus label 等其它窗口连开关都没有。
     expect(declared).toEqual(["webviewTag: true", "webviewTag: true"]);
     // 第二处必须在弹窗创建路径上——主窗口之外唯一合法的承载窗口。
@@ -37,21 +37,21 @@ describe("webview hosting is scoped to the windows that host pages", () => {
     expect(popoutAt).toBeGreaterThan(0);
     expect(MAIN.indexOf("webviewTag: true", popoutAt)).toBeGreaterThan(popoutAt);
     // 弹窗的节点同样由 guest manager 接管：install 先于容器页加载。
-    const installAt = MAIN.indexOf("guestManager.install(win.webContents)", popoutAt);
+    const installAt = MAIN.indexOf("ctx.guestManager.install(win.webContents)", popoutAt);
     const loadAt = MAIN.indexOf("win.loadFile(", popoutAt);
     expect(installAt).toBeGreaterThan(popoutAt);
     expect(loadAt).toBeGreaterThan(installAt);
   });
 
   it("installs the guest manager before the renderer is loaded", () => {
-    const installAt = MAIN.indexOf("guestManager.install(mainWindow.webContents)");
-    const loadAt = MAIN.indexOf("mainWindow.loadFile(");
+    const installAt = MAIN.indexOf("ctx.guestManager.install(ctx.mainWindow.webContents)");
+    const loadAt = MAIN.indexOf("ctx.mainWindow.loadFile(");
     expect(installAt).toBeGreaterThan(0);
     expect(loadAt).toBeGreaterThan(installAt);
   });
 
   it("closes guest sessions before the app tears its windows down", () => {
-    const disposeAt = MAIN.indexOf("await guestManager.dispose()");
+    const disposeAt = MAIN.indexOf("await ctx.guestManager.dispose()");
     const quitAt = MAIN.indexOf("app.quit()", MAIN.indexOf("async function shutdownAndQuit"));
     expect(disposeAt).toBeGreaterThan(0);
     expect(quitAt).toBeGreaterThan(disposeAt);

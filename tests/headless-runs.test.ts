@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./contracts/_helpers";
 
 /**
  * Guards the headless contract of automated runs.
@@ -23,11 +24,8 @@ import { describe, expect, it } from "vitest";
  * Parsing the source is the cheap way to cover all of them at once; there is no
  * runtime getter for "was this window ever shown".
  */
-const mainSource = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
-const browserSource = readFileSync(
-  join(process.cwd(), "src/main/embedded/browser.ts"),
-  "utf8",
-);
+const mainSource = readTreeSources("src/main", [".ts"]);
+const browserSource = readTreeSources("src/main/embedded", [".ts"]);
 
 describe("headless runs", () => {
   it("reads the switch from the environment", () => {
@@ -39,7 +37,7 @@ describe("headless runs", () => {
     // Hidden-and-never-shown is the tempting implementation and it breaks every
     // screenshot; the parking helper is what keeps the compositor running.
     expect(mainSource).toContain("function parkWindowOffscreen");
-    expect(mainSource).toMatch(/parkWindowOffscreen\(mainWindow\)/);
+    expect(mainSource).toMatch(/parkWindowOffscreen\(ctx\.mainWindow\)/);
     expect(mainSource).toContain("setSkipTaskbar(true)");
     expect(mainSource).toContain("showInactive()");
   });
@@ -70,7 +68,7 @@ describe("headless runs", () => {
     // during every automated pass.
     expect(browserSource).toContain('openDevTools({ mode: "detach" })');
     expect(browserSource).toMatch(
-      /async openDevTools\(tabId: string\): Promise<void> \{[\s\S]*?new WebContentsView\([\s\S]*?setDevToolsWebContents\(view\.webContents\)/,
+      /async function openDevToolsImpl[\s\S]*?new WebContentsView\([\s\S]*?setDevToolsWebContents\(view\.webContents\)/,
     );
     // No detached window of ours: the only `BrowserWindow` references left are
     // the host window and the app-icon plumbing.

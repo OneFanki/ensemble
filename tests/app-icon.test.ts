@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./contracts/_helpers";
 
 /**
  * Guards against the app showing Electron's own logo.
@@ -13,7 +12,7 @@ import { describe, expect, it } from "vitest";
  * Parsing the source is the cheap way to cover every window at once — Electron
  * exposes no getter for a window's icon, so a runtime assertion is not available.
  */
-const source = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
+const source = readTreeSources("src/main", [".ts"]);
 
 function windowBlocks(): string[] {
   const blocks: string[] = [];

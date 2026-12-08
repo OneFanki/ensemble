@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
-const main = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
-const headless = readFileSync(join(process.cwd(), "src/core/launch/headless.ts"), "utf8");
+const main = readTreeSources("src/main", [".ts"]);
+const headless = readSource("src/core/launch/headless.ts");
 
 describe("platform guards", () => {
   it("waits for the async clipboard write before arming the clear timer", () => {

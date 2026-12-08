@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
 /**
  * AI activity is a log, and the message centre is for news.
@@ -15,12 +14,12 @@ import { describe, expect, it } from "vitest";
  * shapes are free to move: no AI row may reach the message centre, a refusal may
  * not be the end of the story, and a decision costs a question.
  */
-const read = (path: string): string => readFileSync(join(process.cwd(), path), "utf8");
+const read = readSource;
 
 describe("AI activity lives outside the message centre", () => {
   const types = read("src/shared/types.ts");
-  const main = read("src/main/index.ts");
-  const server = read("src/main/mcp/server.ts");
+  const main = readTreeSources("src/main", [".ts"]);
+  const server = readTreeSources("src/main/mcp", [".ts"]);
   const messages = read("src/core/messages.ts");
 
   it("has no AI kind left in the message vocabulary", () => {

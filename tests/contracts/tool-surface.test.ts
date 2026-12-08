@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { extractMcpToolBlocks, readTreeSources } from "./_helpers";
 
 /**
  * MCP 工具面的命名与入参约定。
@@ -12,13 +11,9 @@ import { describe, expect, it } from "vitest";
  * 只能逐个工具读描述。
  *
  * 行为由 `mcp-browser-tools.test.ts` 与 `mcp-server.test.ts` 守；这里守的是
- * **源码层面一眼能看全的约定**，因为它们只有把全部工具放在一起才看得出来。
- *
- * 解析与 `ai-tools-doc.test.ts` 同一把刀：按 `\n {6}\{\n` 切工具块，对 CRLF
- * 检出不敏感。
+ * **源码层面一眼能看全的约定**，按 `src/main/mcp/` 目录扫描，不绑定单文件。
  */
-const normalise = (text: string): string => text.replace(/\r\n/g, "\n");
-const source = normalise(readFileSync(join(process.cwd(), "src/main/mcp/server.ts"), "utf8"));
+const source = readTreeSources("src/main/mcp", [".ts"]);
 
 interface ParsedTool {
   name: string;
@@ -31,7 +26,7 @@ interface ParsedTool {
 
 /** 取一个块里 `description:` 与 `kind:` 之间的全部字符串字面量拼成的描述。 */
 function descriptionBetween(block: string): string {
-  const segment = block.match(/\n {8}description:([\s\S]*?)\n {8}kind:/);
+  const segment = block.match(/\n {2}description:([\s\S]*?)\n {2}kind:/);
   return segment
     ? [...segment[1]!.matchAll(/"((?:[^"\\])*)"/g)].map((item) => item[1]!).join("")
     : "";
@@ -42,19 +37,15 @@ const BACKSLASH = String.fromCharCode(92);
 
 /**
  * 顶层入参名与必填项：只看 `inputSchema:` 到下一个工具字段之间的那一段。
- *
- * 不按缩进猜——同一个文件里有三种写法：`object({ … })` 单行起头、花括号换行、
- * 以及整段写在一行。按花括号配平取第一层的键，字符串字面量里的括号与逗号
- * 不算（描述里有 `{latitude, longitude, accuracy?}` 这种文本）。
  */
 function inputSchemaOf(block: string): { properties: string[]; required: string[] } {
-  const start = block.search(/\n {8}inputSchema: /);
+  const start = block.search(/\n {2}inputSchema: /);
   if (start < 0) return { properties: [], required: [] };
   const rest = block.slice(start + 1);
   const end = rest
     .slice(1)
     .search(
-      /\n {8}(run|pageTarget|inputTarget|content|recordsPageAction|hidden|argumentAliases|normalizeArguments): /,
+      /\n {2}(run|pageTarget|inputTarget|content|recordsPageAction|hidden|argumentAliases|normalizeArguments): /,
     );
   const section = end < 0 ? rest : rest.slice(0, end + 1);
   const open = section.indexOf("{");
@@ -119,25 +110,22 @@ function inputSchemaOf(block: string): { properties: string[]; required: string[
 }
 
 function parseTools(): ParsedTool[] {
-  return source
-    .split(/\n {6}\{\n/)
-    .slice(1)
-    .flatMap((block) => {
-      const name = block.match(/^ {8}name: "([a-z0-9_]+)"/);
-      const kind = block.match(/\n {8}kind: "(read|write|run|danger)"/);
-      if (!name || !kind) return [];
-      const schema = inputSchemaOf(block);
-      return [
-        {
-          name: name[1]!,
-          kind: kind[1]!,
-          description: descriptionBetween(block),
-          hidden: /\n {8}hidden: true/.test(block),
-          properties: schema.properties,
-          required: schema.required,
-        },
-      ];
-    });
+  return extractMcpToolBlocks(source).flatMap(({ block }) => {
+    const name = block.match(/^ {2}name: "([a-z0-9_]+)"/);
+    const kind = block.match(/\n {2}kind: "(read|write|run|danger)"/);
+    if (!name || !kind) return [];
+    const schema = inputSchemaOf(block);
+    return [
+      {
+        name: name[1]!,
+        kind: kind[1]!,
+        description: descriptionBetween(block),
+        hidden: /\n {2}hidden: true/.test(block),
+        properties: schema.properties,
+        required: schema.required,
+      },
+    ];
+  });
 }
 
 const tools = parseTools();

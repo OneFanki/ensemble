@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
-const main = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
-const server = readFileSync(join(process.cwd(), "src/main/mcp/server.ts"), "utf8");
+const main = readTreeSources("src/main", [".ts"]);
+const server = readTreeSources("src/main/mcp", [".ts"]);
 
 function handlerBody(source: string, event: string): string {
   const start = source.indexOf(`app.on("${event}"`);

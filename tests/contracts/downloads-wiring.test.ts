@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
-const browser = readFileSync(join(process.cwd(), "src/main/embedded/browser.ts"), "utf8");
-const downloads = readFileSync(join(process.cwd(), "src/main/downloads.ts"), "utf8");
-const main = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
+const browser = readTreeSources("src/main/embedded", [".ts"]);
+const downloads = readSource("src/main/downloads.ts");
+const main = readTreeSources("src/main", [".ts"]);
 
 describe("download wiring contract", () => {
   it("hooks every session the embedded surface configures", () => {

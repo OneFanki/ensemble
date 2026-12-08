@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
 /**
  * Every reorder crosses four layers, and forgetting one is silent: the list
@@ -14,11 +13,11 @@ import { describe, expect, it } from "vitest";
  * the account page must *not* grow a drag handle again without this file
  * changing with it.
  */
-const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
+const read = readSource;
 
 const ipc = read("src/shared/ipc.ts");
 const preload = read("src/preload/index.ts");
-const main = read("src/main/index.ts");
+const main = readTreeSources("src/main", [".ts"]);
 const store = read("src/renderer/src/stores/workspace.ts");
 
 describe("reorder wiring contract", () => {

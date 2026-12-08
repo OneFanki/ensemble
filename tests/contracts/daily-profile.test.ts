@@ -1,13 +1,12 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   EMBEDDED_DAILY_PARTITION,
   embeddedCleanPartition,
   embeddedTabPartition,
 } from "@shared/embedded";
+import { readSource, readTreeSources } from "./_helpers";
 
-const browser = readFileSync(join(process.cwd(), "src/main/embedded/browser.ts"), "utf8");
+const browser = readTreeSources("src/main/embedded", [".ts"]);
 
 describe("daily profile and clean session contract", () => {
   /*
@@ -61,7 +60,7 @@ describe("daily profile and clean session contract", () => {
 });
 
 describe("bookmark model contract", () => {
-  const types = readFileSync(join(process.cwd(), "src/shared/types.ts"), "utf8");
+  const types = readSource("src/shared/types.ts");
 
   /*
    * A bookmark carrying a site id or a login path would collapse the distinction
@@ -79,7 +78,7 @@ describe("bookmark model contract", () => {
   });
 
   it("routes every bookmark write through one URL check", () => {
-    const service = readFileSync(join(process.cwd(), "src/core/service.ts"), "utf8");
+    const service = readTreeSources("src/core", [".ts"]);
     // `safeExternalUrl` is the single place that decides what a bookmark may
     // point at; a second inline regex would eventually disagree with it.
     expect(service).toMatch(/const normalized = safeExternalUrl\(/);
@@ -88,8 +87,8 @@ describe("bookmark model contract", () => {
 });
 
 describe("AI origin gate contract", () => {
-  const server = readFileSync(join(process.cwd(), "src/main/mcp/server.ts"), "utf8");
-  const policy = readFileSync(join(process.cwd(), "src/shared/ai-policy.ts"), "utf8");
+  const server = readTreeSources("src/main/mcp", [".ts"]);
+  const policy = readSource("src/shared/ai-policy.ts");
 
   /*
    * Every tool that presses, types or runs code has to declare the page it acts
@@ -147,7 +146,7 @@ describe("AI origin gate contract", () => {
     expect(policy).toMatch(/if \(page\.clean\) return undefined;/);
     expect(policy).toMatch(/case "allowlist":/);
     expect(policy).toMatch(/return listed \? undefined : "daily-origin-unauthorized";/);
-    const defaults = readFileSync(join(process.cwd(), "src/main/mcp/server.ts"), "utf8");
+    const defaults = readTreeSources("src/main/mcp", [".ts"]);
     expect(defaults).toMatch(/aiMode: "allowlist",/);
     expect(defaults).toMatch(/aiOrigins: \[\],/);
   });
@@ -155,10 +154,7 @@ describe("AI origin gate contract", () => {
   it("sends an AI's own identity-less tab to a clean session, never the profile", () => {
     // A Windows checkout carries CRLF; the assertion is on source shape, not
     // line endings, so normalise before slicing.
-    const main = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8").replace(
-      /\r\n/g,
-      "\n",
-    );
+    const main = readTreeSources("src/main", [".ts"]);
     const start = main.indexOf("createTab: async (input) => {");
     const end = main.indexOf("navigate: (tabId, url)", start);
     const block = main.slice(start, end > start ? end : start + 2000);

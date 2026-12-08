@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
-const main = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
-const i18n = readFileSync(join(process.cwd(), "src/core/i18n/translate.ts"), "utf8");
+const main = readTreeSources("src/main", [".ts"]);
+const i18n = readSource("src/core/i18n/translate.ts");
 
 describe("macOS app menu contract", () => {
   it("installs a native menu on macOS and keeps the bare window elsewhere", () => {

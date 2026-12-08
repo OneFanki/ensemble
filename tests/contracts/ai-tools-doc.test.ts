@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { extractMcpToolBlocks, normalise, readSource, readTreeSources } from "./_helpers";
 
 /**
  * The AI tool capability matrix, kept honest.
@@ -21,8 +20,7 @@ import { describe, expect, it } from "vitest";
  * pattern then misses, and the suite reports "0 tools found" instead of anything
  * about the code.
  */
-const normalise = (text: string): string => text.replace(/\r\n/g, "\n");
-const read = (path: string): string => normalise(readFileSync(join(process.cwd(), path), "utf8"));
+const read = readSource;
 
 interface ToolEntry {
   name: string;
@@ -32,32 +30,24 @@ interface ToolEntry {
 /**
  * Every tool the server advertises, in declaration order.
  *
- * Parsed from the source because that is what actually ships. The `tools()` list
- * is a literal array of object literals; a `name:` followed by a `kind:` inside
- * the same entry is the shape every one of them has.
- *
- * Compatibility aliases (`hidden: true`) are skipped: they are callable but
- * never advertised, so a reader of this table could not find them in a client's
- * tool list. They have their own contract — `LEGACY_TOOL_NAMES` must point at
- * tools that exist — in `tests/mcp-tool-surface.test.ts`.
+ * Parsed from the source tree under `src/main/mcp/` so tools stay verified
+ * whether declared inside `server.ts` or extracted into domain tool modules.
  */
 function parseTools(source: string): ToolEntry[] {
   const entries: ToolEntry[] = [];
-  // Split on the indentation that starts one entry in the array. Every tool
-  // object begins with `      {` and nothing else in the file uses that.
-  for (const block of normalise(source).split(/\n {6}\{\n/).slice(1)) {
-    const name = block.match(/^ {8}name: "([a-z0-9_]+)"/);
+  for (const { block } of extractMcpToolBlocks(source)) {
+    const name = block.match(/^ {2}name: "([a-z0-9_]+)"/);
     if (!name) continue;
-    const kind = block.match(/\n {8}kind: "(read|write|run|danger)"/);
+    const kind = block.match(/\n {2}kind: "(read|write|run|danger)"/);
     if (!kind) continue;
-    if (/\n {8}hidden: true/.test(block)) continue;
+    if (/\n {2}hidden: true/.test(block)) continue;
     entries.push({ name: name[1]!, kind: kind[1]! });
   }
   return entries;
 }
 
 function toolsInSource(): ToolEntry[] {
-  return parseTools(read("src/main/mcp/server.ts"));
+  return parseTools(readTreeSources("src/main/mcp", [".ts"]));
 }
 
 interface DocRow {
@@ -106,7 +96,7 @@ describe("the AI tool matrix matches the code", () => {
     // the failure surfaced as "expected 0 to be greater than 50" — a message
     // about nothing. Normalising at the read boundary is what fixes it, and this
     // is the assertion that keeps it fixed.
-    const lf = read("src/main/mcp/server.ts");
+    const lf = readTreeSources("src/main/mcp", [".ts"]);
     expect(parseTools(lf.replace(/\n/g, "\r\n"))).toEqual(parseTools(lf));
   });
 

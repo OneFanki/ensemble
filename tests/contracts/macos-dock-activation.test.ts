@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
-const main = readFileSync(join(process.cwd(), "src/main/index.ts"), "utf8");
+const main = readTreeSources("src/main", [".ts"]);
 
 describe("macOS activation policy contract", () => {
   it("never lets setVisibleOnAllWorkspaces transform the process into an accessory app", () => {

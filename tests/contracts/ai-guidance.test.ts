@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { extractMcpToolBlocks, readTreeSources } from "./_helpers";
 
 /**
  * 「AI 该走哪条路」的契约。
@@ -27,8 +26,7 @@ import { describe, expect, it } from "vitest";
  * 解析与 `ai-tools-doc.test.ts` 同一把刀：按 `\n {6}\{\n` 切工具块、取 8 空格
  * 缩进的 `name` / `kind`，对 CRLF 检出不敏感。
  */
-const normalise = (text: string): string => text.replace(/\r\n/g, "\n");
-const read = (path: string): string => normalise(readFileSync(join(process.cwd(), path), "utf8"));
+const readMcp = (): string => readTreeSources("src/main/mcp", [".ts"]);
 
 /** 从源码里取出 SERVER_INSTRUCTIONS 数组字面量拼成的实际指令文本。 */
 function instructionsText(source: string): string {
@@ -38,14 +36,14 @@ function instructionsText(source: string): string {
   return literals.join("\n");
 }
 
-/** 工具定义块，与 ai-tools-doc.test.ts 同一切分规则。 */
+/** 工具定义块，按缩进无关解析（支持拆分到子模块）。 */
 function toolBlocks(source: string): string[] {
-  return normalise(source).split(/\n {6}\{\n/).slice(1);
+  return extractMcpToolBlocks(source).map((item) => item.block);
 }
 
 /** 工具块的 description 字面量拼接；description 位于 name 与 kind 之间。 */
 function descriptionOf(block: string): string {
-  const segment = block.match(/\n {8}description:[\s\S]*?\n {8}kind:/);
+  const segment = block.match(/\n {2}description:[\s\S]*?\n {2}kind:/);
   expect(segment, "工具块缺少 description 或 kind，切分假设已失效").toBeTruthy();
   return [...segment![0].matchAll(/"((?:[^"\\])*)"/g)].map((item) => item[1]!).join("");
 }
@@ -54,7 +52,7 @@ function descriptionOf(block: string): string {
 const paragraphs = (text: string): string[] => text.split(/\n\s*\n/);
 
 describe("SERVER_INSTRUCTIONS 的浏览器选路规则", () => {
-  const text = instructionsText(read("src/main/mcp/server.ts"));
+  const text = instructionsText(readMcp());
 
   it("有一段同时摆出两条路：页面工作在内置，外部窗口只是给人看", () => {
     // 取舍段：两个工具的名字必须出现在同一段里——选路规则只有同时摆出
@@ -98,14 +96,14 @@ describe("SERVER_INSTRUCTIONS 的浏览器选路规则", () => {
 });
 
 describe("launch_* 只剩一个，且只管外部浏览器", () => {
-  const serverSource = read("src/main/mcp/server.ts");
+  const serverSource = readMcp();
   const launchBlocks = () =>
-    toolBlocks(serverSource).filter((block) => /^ {8}name: "launch_\w+"/.test(block));
-  const advertised = () => launchBlocks().filter((block) => !/\n {8}hidden: true/.test(block));
-  const hidden = () => launchBlocks().filter((block) => /\n {8}hidden: true/.test(block));
+    toolBlocks(serverSource).filter((block) => /^ {2}name: "launch_\w+"/.test(block));
+  const advertised = () => launchBlocks().filter((block) => !/\n {2}hidden: true/.test(block));
+  const hidden = () => launchBlocks().filter((block) => /\n {2}hidden: true/.test(block));
   /** 工具块的名字；取不到说明切分假设失效，当场报出来而不是断言通过。 */
   const nameOf = (block: string): string => {
-    const name = block.match(/^ {8}name: "(\w+)"/)?.[1];
+    const name = block.match(/^ {2}name: "(\w+)"/)?.[1];
     expect(name, "工具块缺少 name，切分假设已失效").toBeTruthy();
     return name ?? "";
   };
@@ -136,7 +134,7 @@ describe("launch_* 只剩一个，且只管外部浏览器", () => {
 });
 
 describe("SERVER_INSTRUCTIONS 要求 AI 主动沉淀流程", () => {
-  const text = instructionsText(read("src/main/mcp/server.ts"));
+  const text = instructionsText(readMcp());
 
   /**
    * 这条指令存在的理由与它检查的东西一一对应：
@@ -163,7 +161,7 @@ describe("SERVER_INSTRUCTIONS 要求 AI 主动沉淀流程", () => {
 });
 
 describe("SERVER_INSTRUCTIONS 要求 AI 收拾自己开的临时页面", () => {
-  const text = instructionsText(read("src/main/mcp/server.ts"));
+  const text = instructionsText(readMcp());
 
   /**
    * 一次真实使用里，AI 为了「看一眼」连开了四个一次性干净会话的标签页，用完一个都没关，
@@ -185,9 +183,10 @@ describe("SERVER_INSTRUCTIONS 要求 AI 收拾自己开的临时页面", () => {
   });
 });
 
-describe("resolve_browser_target 的存在与安全边界", () => {  const serverSource = read("src/main/mcp/server.ts");
+describe("resolve_browser_target 的存在与安全边界", () => {
+  const serverSource = readMcp();
   const block = () =>
-    toolBlocks(serverSource).find((item) => /^ {8}name: "resolve_browser_target"/.test(item));
+    toolBlocks(serverSource).find((item) => /^ {2}name: "resolve_browser_target"/.test(item));
 
   it("注册在工具集合里且是只读档", () => {
     // 开页虽然会自动归属，模型仍需要一个只读入口在打开之前看清「这个地址对应
@@ -196,7 +195,7 @@ describe("resolve_browser_target 的存在与安全边界", () => {  const serve
       block(),
       "resolve_browser_target 未注册",
     ).toBeTruthy();
-    expect(block()).toMatch(/\n {8}kind: "read"/);
+    expect(block()).toMatch(/\n {2}kind: "read"/);
   });
 
   it("实现块不含凭据回显字段", () => {

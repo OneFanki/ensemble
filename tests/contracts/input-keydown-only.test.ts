@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { listSourceFiles, readSource } from "./_helpers";
 
 /**
  * Keyboard handlers must act on the keyDown half of a press only.
@@ -16,10 +15,10 @@ import { describe, expect, it } from "vitest";
  * The rule is mechanical and easy to forget when adding a shortcut, so it is
  * checked here rather than left to the E2E that only covers the DevTools case.
  */
-const FILES = [join(process.cwd(), "src/main/index.ts"), join(process.cwd(), "src/main/embedded/browser.ts")];
+const FILES = listSourceFiles("src/main", [".ts"]);
 
 function normalised(path: string): string {
-  return readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+  return readSource(path);
 }
 
 /** Every `before-input-event` callback body, brace-matched from its opening `{`. */
@@ -62,7 +61,7 @@ describe("keyboard shortcuts act on keyDown only", () => {
         const toggles = body.includes("openDevTools") || body.includes("closeDevTools");
         const guardsRepeat = body.includes("isAutoRepeat");
         if (!guardsKeyUp || (toggles && !guardsRepeat)) {
-          offenders.push(`${file.replace(process.cwd(), "")}: ${body.slice(0, 90).replace(/\s+/g, " ")}`);
+          offenders.push(`${file}: ${body.slice(0, 90).replace(/\s+/g, " ")}`);
         }
       }
     }

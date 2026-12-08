@@ -1687,7 +1687,7 @@ function ensureOverlay(): BrowserWindow {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
     },
   });
@@ -1925,7 +1925,7 @@ function ensureApprovalWindow(): BrowserWindow {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
     },
   });
@@ -2169,7 +2169,7 @@ function ensureFocusLabel(): BrowserWindow {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
     },
   });
@@ -2660,7 +2660,7 @@ async function createWindow(): Promise<void> {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       // `<webview>` is the carrier for the built-in browser surface (ADR 0011).
       // It has to be on for the window that hosts the nodes; every guest is
       // still hardened in `will-attach-webview`, which is where `webviewTag`

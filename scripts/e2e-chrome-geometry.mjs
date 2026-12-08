@@ -26,6 +26,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { waitForDebugPort } from "./lib/e2e-ports.mjs";
+import { electronPlatformArgs, resolveElectronBinary } from "./lib/e2e-electron.mjs";
 import { GUIDE_SEEN } from "./lib/guide-version.mjs";
 import { connectToWindow, waitForWindow } from "./lib/e2e-cdp.mjs";
 import { goTo, backToBrowser, openRail } from "./lib/e2e-nav.mjs";
@@ -59,14 +60,15 @@ writeFileSync(
   JSON.stringify({ theme: "dark", locale: "zh", lastView: "browser", guideVersion: GUIDE_SEEN }),
 );
 
-const electron =
-  process.platform === "win32"
-    ? resolve("node_modules/electron/dist/electron.exe")
-    : resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
-const app = spawn(electron, [".", `--user-data-dir=${userData}`, "--remote-debugging-port=0"], {
-  env: { ...process.env, ENSEMBLE_HEADLESS: "1" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+const electron = resolveElectronBinary();
+const app = spawn(
+  electron,
+  [".", ...electronPlatformArgs(), `--user-data-dir=${userData}`, "--remote-debugging-port=0"],
+  {
+    env: { ...process.env, ENSEMBLE_HEADLESS: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
 let appLog = "";
 app.stdout.on("data", (c) => (appLog += c));
 app.stderr.on("data", (c) => (appLog += c));

@@ -19,6 +19,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { freePort, waitForDebugPort } from "./lib/e2e-ports.mjs";
+import { electronPlatformArgs, resolveElectronBinary } from "./lib/e2e-electron.mjs";
 import { GUIDE_SEEN } from "./lib/guide-version.mjs";
 import { connectToWindow } from "./lib/e2e-cdp.mjs";
 import { openNav } from "./lib/e2e-nav.mjs";
@@ -141,13 +142,10 @@ writeFileSync(
   { mode: 0o600 },
 );
 
-const electronBinary =
-  process.platform === "win32"
-    ? resolve("node_modules/electron/dist/electron.exe")
-    : resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+const electronBinary = resolveElectronBinary();
 const app = spawn(
   electronBinary,
-  [".", `--user-data-dir=${userData}`, `--remote-debugging-port=0`],
+  [".", ...electronPlatformArgs(), `--user-data-dir=${userData}`, `--remote-debugging-port=0`],
   { env: { ...process.env, ENSEMBLE_HEADLESS: "1" }, stdio: ["ignore", "pipe", "pipe"] },
 );
 let appLog = "";

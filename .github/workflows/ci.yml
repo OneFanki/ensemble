@@ -31,3 +31,21 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  e2e-smoke:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Run headless Electron smoke suites
+        run: |
+          xvfb-run -a pnpm e2e:chrome-geometry
+          xvfb-run -a pnpm e2e:devtools-panels
+          xvfb-run -a pnpm e2e:flows

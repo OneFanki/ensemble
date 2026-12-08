@@ -21,14 +21,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { freePort, waitForDebugPort } from "./lib/e2e-ports.mjs";
+import { electronPlatformArgs, resolveElectronBinary } from "./lib/e2e-electron.mjs";
 import { connectToWindow, waitForWindow } from "./lib/e2e-cdp.mjs";
 
 const PAGE_PORT = await freePort();
 const userData = mkdtempSync(join(tmpdir(), "ensemble-e2e-panels-"));
-const electron =
-  process.platform === "win32"
-    ? resolve("node_modules/electron/dist/electron.exe")
-    : resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+const electron = resolveElectronBinary();
 
 /*
  * Two documents. `/second` exists so the navigation check has somewhere to go:
@@ -109,10 +107,14 @@ writeFileSync(
   }),
 );
 
-const app = spawn(electron, [".", `--user-data-dir=${userData}`, "--remote-debugging-port=0"], {
-  env: { ...process.env, ENSEMBLE_HEADLESS: "1" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+const app = spawn(
+  electron,
+  [".", ...electronPlatformArgs(), `--user-data-dir=${userData}`, "--remote-debugging-port=0"],
+  {
+    env: { ...process.env, ENSEMBLE_HEADLESS: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
 let appLog = "";
 app.stdout.on("data", (c) => (appLog += c));
 app.stderr.on("data", (c) => (appLog += c));

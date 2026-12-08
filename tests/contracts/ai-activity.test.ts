@@ -17,7 +17,7 @@ import { readSource, readTreeSources } from "./_helpers";
 const read = readSource;
 
 describe("AI activity lives outside the message centre", () => {
-  const types = read("src/shared/types.ts");
+  const types = readTreeSources("src/shared/types", [".ts"]);
   const main = readTreeSources("src/main", [".ts"]);
   const server = readTreeSources("src/main/mcp", [".ts"]);
   const messages = read("src/core/messages.ts");

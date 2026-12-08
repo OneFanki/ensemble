@@ -15,7 +15,7 @@ import { readSource, readTreeSources } from "./_helpers";
  */
 const read = readSource;
 
-const ipc = read("src/shared/ipc.ts");
+const ipc = readTreeSources("src/shared/ipc", [".ts"]);
 const preload = read("src/preload/index.ts");
 const main = readTreeSources("src/main", [".ts"]);
 const store = read("src/renderer/src/stores/workspace.ts");

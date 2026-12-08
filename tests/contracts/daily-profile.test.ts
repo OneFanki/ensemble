@@ -62,7 +62,7 @@ describe("daily profile and clean session contract", () => {
 });
 
 describe("bookmark model contract", () => {
-  const types = readSource("src/shared/types.ts");
+  const types = readTreeSources("src/shared/types", [".ts"]);
 
   /*
    * A bookmark carrying a site id or a login path would collapse the distinction

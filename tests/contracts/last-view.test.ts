@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
 import { settingsPatchSchema } from "@shared/schemas";
 import type { AppSettings } from "@shared/types";
+import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
 /**
  * `lastView` has two definitions and they must agree.
@@ -31,7 +30,7 @@ const VIEWS = [
   "profiles",
 ] as const;
 
-const read = (path: string): string => readFileSync(join(process.cwd(), path), "utf8");
+const read = readSource;
 
 describe("lastView", () => {
   it("accepts every view the type allows, and nothing else", () => {
@@ -47,8 +46,11 @@ describe("lastView", () => {
     // The union written out as a type is invisible to a runtime check, so its
     // source text is read instead — the same technique the other contracts use
     // for rules that only exist at compile time.
-    const types = read("src/shared/types.ts");
-    const union = types.slice(types.indexOf("lastView:"), types.indexOf("lastView:", types.indexOf("lastView:")) + 400);
+    const types = readTreeSources("src/shared/types", [".ts"]);
+    const union = types.slice(
+      types.indexOf("lastView:"),
+      types.indexOf("lastView:", types.indexOf("lastView:")) + 400,
+    );
     const declared = [...union.matchAll(/\| "([a-z-]+)"/g)].map((match) => match[1]);
     expect(declared.sort()).toEqual([...VIEWS].sort());
   });

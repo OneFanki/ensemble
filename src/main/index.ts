@@ -5052,8 +5052,8 @@ if (!singletonLock.acquired) {
         measurePerformance: (tabId, options) =>
           ensureEmbeddedBrowser().measurePerformance(tabId, options),
         readPerfHistory: (tabId) => ensureEmbeddedBrowser().readPerfHistory(tabId),
-        setThreadSampling: (tabId, enabled) =>
-          ensureEmbeddedBrowser().setThreadSampling(tabId, enabled),
+        setThreadSampling: (tabId, enabled, options) =>
+          ensureEmbeddedBrowser().setThreadSampling(tabId, enabled, options),
         threadSnapshot: (tabId) => ensureEmbeddedBrowser().threadSnapshot(tabId),
         noteAiActivity: (tabId) => ensureEmbeddedBrowser().noteAiActivity(tabId),
         wait: (tabId, input) => ensureEmbeddedBrowser().wait(tabId, input),

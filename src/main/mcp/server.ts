@@ -509,7 +509,11 @@ export interface EmbeddedSurface {
    * magnitude more: `readPerfHistory` reads counters, this records a trace.
    * Optional for the same reason as the rest of the surface.
    */
-  setThreadSampling?(tabId: string, enabled: boolean): void;
+  setThreadSampling?(
+    tabId: string,
+    enabled: boolean,
+    options?: { owner?: "panel" | "ai"; idleMs?: number },
+  ): void;
   threadSnapshot?(tabId: string): unknown;
   /**
    * Notes that an AI tool is touching this page, keeping its performance
@@ -953,7 +957,7 @@ const writableSettingsProps = (): Record<string, unknown> => ({
   restoreLastView: { type: "boolean", description: "启动时恢复上次启动的视图" },
   overlayEnabled: { type: "boolean", description: "是否显示置顶的浏览器切换浮层" },
   focusLabelEnabled: { type: "boolean", description: "切换窗口后短暂显示账号名" },
-  launchIntervalMs: integer("同一视图内两次启动之间的等待毫秒数，0–5000"),
+  launchIntervalMs: integer("连续启动多个浏览器窗口时，相邻两次之间的等待毫秒数，0–5000"),
   headlessCheckUa: {
     type: "string",
     enum: ["desktop", "headless"],
@@ -4618,11 +4622,11 @@ export class McpServer {
           }
           const id = tabId(args);
           if (args["stop"] === true) {
-            host.setThreadSampling(id, false);
+            host.setThreadSampling(id, false, { owner: "ai" });
             return { stopped: true };
           }
           if (args["durationMs"] !== undefined) {
-            host.setThreadSampling(id, true);
+            host.setThreadSampling(id, true, { owner: "ai" });
             const requested = Number(args["durationMs"]);
             const waitMs = Number.isFinite(requested)
               ? Math.min(15_000, Math.max(1_000, Math.trunc(requested)))

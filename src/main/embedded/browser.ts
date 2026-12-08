@@ -490,6 +490,10 @@ interface TabRecord {
     recording: boolean;
     /** 让停止请求能打断正在等待中的录制。 */
     stopped: boolean;
+    /** 谁启动的采样：panel 由面板折叠释放，ai 靠闲置超时自动回收。 */
+    owner: "panel" | "ai";
+    /** AI 独占线程采样时的自动停止计时器。 */
+    aiIdleTimer?: ReturnType<typeof setTimeout>;
   };
   /** 线程采样器的重启代数，防止旧闭包写进新会话。 */
   threadGeneration?: number;
@@ -4072,6 +4076,8 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
      * existed.
      */
     this.dropDevTools(tab);
+    this.stopPerfSampling(tab);
+    this.stopThreadSampling(tab);
     this.aiActiveUntil.delete(tab.id);
     this.frozenTabs.delete(tab.id);
     this.stagedTabs.delete(tab.id);
@@ -8553,6 +8559,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     const needed = Boolean(
       tab.device ||
         tab.perf ||
+        tab.threads ||
         tab.emulation ||
         (tab.initScripts?.size ?? 0) > 0 ||
         tab.loginCaptureHold === true ||
@@ -8585,7 +8592,10 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
      * cost for numbers nobody is reading — so leaving the tab stops it.
      */
     if (tab === "performance") void this.startPerfSampling(record);
-    else this.stopPerfSampling(record);
+    else {
+      this.stopPerfSampling(record);
+      if (record.threads?.owner === "panel") this.stopThreadSampling(record);
+    }
     this.emitState();
   }
 
@@ -8695,13 +8705,33 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    *
    * 与 {@link startPerfSampling} 并存但独立：那个读计数器，开销可忽略、可
    * 高频；这个要真的录 trace，每窗 15–30ms 传输（实测）。所以它默认不跑，
-   * 由面板的线程分组展开时调用。
+   * 由面板的线程分组展开或 AI 工具按需调用。
    *
-   * 录制期间会话必须钉住（{@link syncSessionHold}）：Tracing 的注册与事件
-   * 都在会话里，会话一释放，正在录的这一窗就丢了，而且丢得没有报错。
+   * Chromium 的 Tracing 是进程组全局会话，同一时刻只能有一个标签页录制；
+   * 切到新标签页启动时先停掉其他标签页的线程采样，避免第二个静默失败。
    */
-  private startThreadSampling(tab: TabRecord): void {
-    if (tab.threads?.timer) return;
+  private startThreadSampling(
+    tab: TabRecord,
+    owner: "panel" | "ai" = "panel",
+    idleMs = this.perfAiIdleMs,
+  ): void {
+    // 面板已开着时 AI 读取复用现有采样器，不重置历史也不改成 ai owner。
+    if (tab.threads && !tab.threads.stopped) {
+      if (owner === "panel") {
+        if (tab.threads.aiIdleTimer) {
+          clearTimeout(tab.threads.aiIdleTimer);
+          delete tab.threads.aiIdleTimer;
+        }
+        tab.threads.owner = "panel";
+      } else if (tab.threads.owner === "ai") {
+        this.armThreadAiIdleTimer(tab.id, idleMs);
+      }
+      return;
+    }
+    // 同一时间只允许一个标签页持有全局 Tracing 会话。
+    for (const other of this.tabs) {
+      if (other.id !== tab.id && other.threads) this.stopThreadSampling(other);
+    }
     this.stopThreadSampling(tab);
     const generation = (tab.threadGeneration ?? 0) + 1;
     tab.threadGeneration = generation;
@@ -8712,8 +8742,10 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       windows: 0,
       recording: false,
       stopped: false,
+      owner,
     };
     const record = tab.threads;
+    if (owner === "ai") this.armThreadAiIdleTimer(tab.id, idleMs);
 
     const tick = async (): Promise<void> => {
       if (tab.threadGeneration !== generation || tab.threads !== record || record.stopped) return;
@@ -8738,9 +8770,24 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     this.syncSessionHold(tab);
   }
 
+  private armThreadAiIdleTimer(tabId: string, idleMs: number): void {
+    const tab = this.findTab(tabId);
+    if (!tab?.threads || tab.threads.owner !== "ai") return;
+    if (tab.threads.aiIdleTimer) clearTimeout(tab.threads.aiIdleTimer);
+    tab.threads.aiIdleTimer = setTimeout(() => {
+      const record = this.findTab(tabId);
+      if (record?.threads?.owner === "ai") {
+        this.stopThreadSampling(record);
+        this.emitState();
+      }
+    }, Math.max(0, idleMs));
+    tab.threads.aiIdleTimer.unref?.();
+  }
+
   /** 停止线程采样并丢掉历史。 */
   private stopThreadSampling(tab: TabRecord): void {
     if (tab.threads?.timer) clearTimeout(tab.threads.timer);
+    if (tab.threads?.aiIdleTimer) clearTimeout(tab.threads.aiIdleTimer);
     if (tab.threads) tab.threads.stopped = true;
     delete tab.threads;
     tab.threadGeneration = (tab.threadGeneration ?? 0) + 1;
@@ -8763,6 +8810,11 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     const done = new Promise<void>((resolve) => {
       complete = resolve;
     });
+    const contents = tab.view?.webContents;
+    const rendererPid =
+      contents && !contents.isDestroyed() && typeof contents.getOSProcessId === "function"
+        ? contents.getOSProcessId()
+        : undefined;
     // 一个订阅处理两种事件：多订阅一次只是多一个监听器，但少写一份退订。
     const off = tab.cdp.onEvent((method, params) => {
       if (method === "Tracing.dataCollected") {
@@ -8785,7 +8837,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       off();
     }
 
-    const { threads } = aggregateThreads(events, THREAD_TRACE_WINDOW_MS);
+    const { threads } = aggregateThreads(events, THREAD_TRACE_WINDOW_MS, { rendererPid });
     // 合并用的是上一窗的 occupancy，而面板的行还带着曲线历史；两者分开存，
     // 免得每次都要把历史拆回占用值再拼回去。
     const merged = mergeThreadWindows(record.previous, threads);
@@ -8812,6 +8864,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
   /** 面板读的线程快照。没有开始采样时返回空快照，而不是 undefined。 */
   threadSnapshot(tabId: string): ThreadSnapshot {
     const tab = this.findTab(tabId);
+    if (tab?.threads?.owner === "ai") this.armThreadAiIdleTimer(tabId, this.perfAiIdleMs);
     return {
       rows: tab?.threads?.rows ?? [],
       windowMs: THREAD_TRACE_WINDOW_MS,
@@ -8820,16 +8873,25 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
   }
 
   /**
-   * 面板的线程分组展开/收起时调用。
+   * 面板的线程分组展开/收起或 AI 按需采集时调用。
    *
    * 展开才开始录：Tracing 比计数器贵两个量级，而且录制期间会话是钉住的，
    * 页面更容易被反自动化检测到。不看着的时候付这个代价没有理由。
    */
-  setThreadSampling(tabId: string, enabled: boolean): void {
+  setThreadSampling(
+    tabId: string,
+    enabled: boolean,
+    options: { owner?: "panel" | "ai"; idleMs?: number } = {},
+  ): void {
     const tab = this.findTab(tabId);
     if (!tab) return;
-    if (enabled) this.startThreadSampling(tab);
-    else this.stopThreadSampling(tab);
+    const owner = options.owner ?? "panel";
+    if (enabled) {
+      this.startThreadSampling(tab, owner, options.idleMs ?? this.perfAiIdleMs);
+    } else if (owner === "panel" || tab.threads?.owner !== "panel") {
+      // AI 调 stop 不应关掉用户正在面板里看着的线程采样。
+      this.stopThreadSampling(tab);
+    }
     this.emitState();
   }
 
@@ -9197,6 +9259,8 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     const devtools = tab.devtools;
     if (!devtools) return;
     delete tab.devtools;
+    if (tab.perf?.owner === "panel") this.stopPerfSampling(tab);
+    if (tab.threads?.owner === "panel") this.stopThreadSampling(tab);
     // Closing a tab can arrive while the page's already going away, so every
     // step here tolerates a dead surface: the panel still has to be released.
     try {

@@ -20,20 +20,19 @@
  *
  * ## What "busy" means here
  *
- * A thread's occupancy is the sum of its complete (`ph: "X"`) slice durations
- * divided by the window. That is not the same as CPU time — it counts wall time
- * spent inside slices, so a thread that is blocked inside one still reads as
- * busy. It is the same number Chrome's own thread tracks draw, and it is the
- * honest one for "is this thread doing work", which is the question here.
+ * A thread's occupancy is the union of its complete (`ph: "X"`) slice intervals
+ * divided by the window. Merging overlapping intervals prevents nested `toplevel`
+ * tasks from double-counting wall time. That is still wall time inside slices
+ * rather than kernel CPU time, matching Chrome's own thread tracks.
  */
 
 /** One thread's share of a trace window. */
 export interface ThreadOccupancy {
-  /** Chromium's own name for the thread, e.g. `CrRendererMain`. */
+  /** Stable identifier (Chromium thread name, with `#N` disambiguation for sibling workers). */
   name: string;
   /** Which process the thread lives in; see {@link classifyProcess}. */
   process: ThreadProcess;
-  /** Milliseconds spent inside complete slices during the window. */
+  /** Milliseconds spent inside merged complete slices during the window. */
   busyMs: number;
   /** Share of the window, 0–100, rounded to a tenth. */
   percent: number;
@@ -56,11 +55,10 @@ export interface ThreadOccupancy {
 /**
  * Which process a thread belongs to.
  *
- * Derived from the thread name rather than from the pid, because the same pid
- * can host several named threads and the names are the stable signal: Chromium
- * names its main threads `CrRendererMain` / `CrBrowserMain` and the GPU process
- * carries `GpuVSyncThread` and friends. Anything unrecognised is `other` rather
- * than guessed at.
+ * Derived from the thread name and (when known) whether the thread lives inside
+ * the inspected tab's renderer process. Chromium names its main threads
+ * `CrRendererMain` / `CrBrowserMain` and the GPU process carries `GpuVSyncThread`
+ * and friends. Anything unrecognised outside the renderer process is `other`.
  */
 export type ThreadProcess = "renderer" | "gpu" | "browser" | "worker" | "other";
 
@@ -73,9 +71,23 @@ export interface TraceEvent {
   pid?: number;
   /** Phase: `X` is a complete slice with a `dur`. */
   ph?: string;
+  /** Start timestamp in microseconds for `X` slices (used to merge nested slices). */
+  ts?: number;
   /** Duration in microseconds for `X` slices. */
   dur?: number;
   args?: { name?: string };
+}
+
+export interface AggregateThreadsOptions {
+  /**
+   * OS process id of the tab being inspected (`webContents.getOSProcessId()`).
+   *
+   * Chromium's `Tracing.start` captures events across the whole browser process
+   * tree. Filtering renderer-side threads to this pid isolates the inspected tab
+   * from other tabs and from Ensemble's own UI renderer, while keeping shared
+   * GPU and browser main threads visible.
+   */
+  rendererPid?: number;
 }
 
 /**
@@ -96,24 +108,38 @@ const TRACING_THREADS = new Set(["PerfettoTrace", "TraceEventMetadataSource", "C
  */
 const HOUSEKEEPING_THREADS = new Set(["GpuVSyncThread", "VizCompositorThread"]);
 
+/** Chromium-managed pool threads that legitimately collapse into one aggregate row. */
+function isPooledThread(threadName: string): boolean {
+  return /^(ThreadPool|CompositorTileWorker|RasterWorker|V8 DefaultWorker|V8 WorkerThread)/i.test(
+    threadName,
+  );
+}
+
+/** Chromium internal renderer threads that are NOT page-created Web Workers. */
+const RENDERER_SYSTEM_THREAD =
+  /^(CrRendererMain|CrBrowserMain|Compositor|CompositorTileWorker|RasterWorker|ThreadPool|Chrome_|Gpu|Viz|Dawn|Skia|V8 |GC|AudioOutput|AudioInput|AudioThread|MediaThread|MemoryInfra|StackSampling|InProcess|TaskScheduler|WebRTC|VideoCapture|ANGLE|NetworkService|IPC|Mojo|SignalSender|Perfetto|TraceEvent)/;
+
 /**
  * Which process a thread name implies.
  *
- * `DedicatedWorker thread` is Chromium's name for a dedicated worker; workers
- * that have been given a name appear as that name instead, which is why the
- * worker check is a prefix test rather than an equality.
- *
- * 浏览器自己的线程池（`ThreadPoolForegroundWorker` 等）**不算 Worker**：它们
- * 是 Chromium 的实现细节，页面创作者一个都没起过，把它们归进 Worker 分组会
- * 让「这个页面有几个 worker」得到假答案。
+ * `CompositorTileWorker` and `RasterWorker` belong to Chromium's renderer
+ * pipeline rather than page Web Workers, so they are matched before the generic
+ * `worker` rule. When `inRendererProcess` is true, any unrecognised custom-named
+ * thread (e.g. `new Worker(url, { name: "audio-dsp" })`) is recognised as a
+ * page worker rather than dropped into `other`.
  */
-export function classifyProcess(threadName: string): ThreadProcess {
+export function classifyProcess(
+  threadName: string,
+  options: { inRendererProcess?: boolean } = {},
+): ThreadProcess {
   if (/^CrRendererMain$/i.test(threadName)) return "renderer";
   if (/^CrBrowserMain$/i.test(threadName)) return "browser";
   if (/^(Gpu|Viz|Dawn|Skia)/i.test(threadName)) return "gpu";
+  if (/^(Compositor|CompositorTileWorker|RasterWorker)/i.test(threadName)) return "renderer";
   if (/^ThreadPool/i.test(threadName)) return "other";
-  if (/^DedicatedWorker/i.test(threadName)) return "worker";
+  if (/^(DedicatedWorker|SharedWorker|ServiceWorker)/i.test(threadName)) return "worker";
   if (/worker/i.test(threadName)) return "worker";
+  if (options.inRendererProcess && !RENDERER_SYSTEM_THREAD.test(threadName)) return "worker";
   return "other";
 }
 
@@ -125,6 +151,10 @@ export function classifyProcess(threadName: string): ThreadProcess {
  * needs "渲染主线程". Both are carried.
  */
 export function threadLabel(threadName: string): string {
+  const numberedWorker = /^DedicatedWorker(?: thread)? #(\d+)$/i.exec(threadName);
+  if (numberedWorker) return `Worker #${numberedWorker[1]}`;
+  const numberedShared = /^SharedWorker(?: thread)? #(\d+)$/i.exec(threadName);
+  if (numberedShared) return `SharedWorker #${numberedShared[1]}`;
   if (/^CrRendererMain$/i.test(threadName)) return "渲染主线程";
   if (/^CrBrowserMain$/i.test(threadName)) return "浏览器主进程";
   if (/^Compositor$/i.test(threadName)) return "合成器";
@@ -145,66 +175,166 @@ export function threadLabel(threadName: string): string {
 }
 
 /**
+ * Computes total busy milliseconds from a thread's `X` slices.
+ *
+ * Chromium `toplevel` traces emit nested `X` slices (outer RunTask wrapping
+ * inner subtasks). When timestamps (`ts`) are present, overlapping intervals
+ * are merged so nested work is counted once rather than multiplied by nesting
+ * depth. Slices without `ts` (synthetic fixtures) fall back to summing `dur`.
+ */
+function busyMsFromSlices(slices: Array<{ ts?: number; dur: number }>): number {
+  const timed: Array<[number, number]> = [];
+  let untimedUs = 0;
+  for (const slice of slices) {
+    if (slice.dur <= 0) continue;
+    if (typeof slice.ts === "number" && Number.isFinite(slice.ts)) {
+      timed.push([slice.ts, slice.ts + slice.dur]);
+    } else {
+      untimedUs += slice.dur;
+    }
+  }
+  let timedUs = 0;
+  if (timed.length > 0) {
+    timed.sort((a, b) => a[0] - b[0]);
+    let curStart = timed[0]![0];
+    let curEnd = timed[0]![1];
+    for (let i = 1; i < timed.length; i += 1) {
+      const [start, end] = timed[i]!;
+      if (start <= curEnd) {
+        if (end > curEnd) curEnd = end;
+      } else {
+        timedUs += curEnd - curStart;
+        curStart = start;
+        curEnd = end;
+      }
+    }
+    timedUs += curEnd - curStart;
+  }
+  return (timedUs + untimedUs) / 1000;
+}
+
+/**
  * Aggregates trace events into per-thread occupancy, busiest first.
  *
  * `windowMs` is the recording span the caller asked for, and it is the divisor:
  * using the actual wall time between start and end would make a thread's share
  * drift with how long the trace handoff took rather than with the work done.
  *
- * Threads with no measured work are dropped. A Chromium renderer has ~20
- * threads and a trace window touches a handful of them; listing the idle ones
- * would bury the two that matter. The `renderer` main thread is kept even at
- * zero — "the main thread is idle" is itself an answer when something else is
- * busy.
+ * When `options.rendererPid` is provided, renderer-side threads from other
+ * processes (other tabs, Ensemble's own UI) are excluded while shared GPU and
+ * browser threads are kept. Pool threads (`ThreadPool*`, `CompositorTileWorker*`,
+ * `RasterWorker*`) aggregate into a single row; individual Web Workers remain
+ * separate rows so each worker's load is visible on its own.
  */
 export function aggregateThreads(
   events: TraceEvent[],
   windowMs: number,
+  options: AggregateThreadsOptions = {},
 ): { threads: ThreadOccupancy[]; totalEvents: number } {
-  const names = new Map<string, string>();
+  const rendererPid =
+    typeof options.rendererPid === "number" && options.rendererPid > 0
+      ? options.rendererPid
+      : undefined;
+
+  const meta = new Map<string, { pid: number; tid: number; name: string }>();
   for (const event of events) {
     if (event.name !== "thread_name") continue;
     const label = event.args?.name;
-    if (typeof label === "string" && label) names.set(`${event.pid ?? 0}:${event.tid ?? 0}`, label);
+    if (typeof label !== "string" || !label) continue;
+    const pid = event.pid ?? 0;
+    const tid = event.tid ?? 0;
+    meta.set(`${pid}:${tid}`, { pid, tid, name: label });
   }
 
-  const busy = new Map<string, number>();
+  /** Decides whether a named thread belongs in this tab's view. */
+  const inScope = (entry: { pid: number; name: string }): boolean => {
+    if (TRACING_THREADS.has(entry.name)) return false;
+    if (rendererPid === undefined) return true;
+    if (entry.pid === rendererPid) return true;
+    const proc = classifyProcess(entry.name);
+    return proc === "gpu" || proc === "browser";
+  };
+
+  // Build stable `#N` indices for non-pooled threads sharing the same name
+  // (e.g. multiple unnamed `DedicatedWorker thread` instances) across ALL live
+  // metadata rows in scope so an idle sibling does not renumber its neighbour.
+  const siblingsByName = new Map<string, Array<{ key: string; tid: number }>>();
+  for (const [key, entry] of meta) {
+    if (!inScope(entry) || isPooledThread(entry.name)) continue;
+    let list = siblingsByName.get(entry.name);
+    if (!list) {
+      list = [];
+      siblingsByName.set(entry.name, list);
+    }
+    list.push({ key, tid: entry.tid });
+  }
+  const displayNameByKey = new Map<string, string>();
+  for (const [rawName, list] of siblingsByName) {
+    if (list.length <= 1) {
+      if (list[0]) displayNameByKey.set(list[0].key, rawName);
+      continue;
+    }
+    list.sort((a, b) => a.tid - b.tid);
+    for (let i = 0; i < list.length; i += 1) {
+      displayNameByKey.set(list[i]!.key, `${rawName} #${i + 1}`);
+    }
+  }
+
+  const slicesByKey = new Map<string, Array<{ ts?: number; dur: number }>>();
   for (const event of events) {
     if (event.ph !== "X" || typeof event.dur !== "number") continue;
     const key = `${event.pid ?? 0}:${event.tid ?? 0}`;
-    busy.set(key, (busy.get(key) ?? 0) + event.dur / 1000);
+    let list = slicesByKey.get(key);
+    if (!list) {
+      list = [];
+      slicesByKey.set(key, list);
+    }
+    list.push({ ts: event.ts, dur: event.dur });
   }
 
   const divisor = windowMs > 0 ? windowMs : 1;
-  /*
-   * 按线程名合并，不按 pid:tid。
-   *
-   * Chromium 会为一类工作起多个同名线程——线程池里同时有八个
-   * `ThreadPoolForegroundWorker`，每个都有自己的 tid。按 tid 分行会让面板
-   * 出现八行同名、各占几个百分点的条目，读者既分不出也无从比较；合并成一行
-   * 「线程池（前台）合计 12%」才是能用的信息。真正的单线程（worker、主线程）
-   * 各自有唯一名字，合并对它们没有影响。
-   */
-  const byName = new Map<string, number>();
-  for (const [key, busyMs] of busy) {
-    const threadName = names.get(key);
-    if (!threadName || TRACING_THREADS.has(threadName)) continue;
-    byName.set(threadName, (byName.get(threadName) ?? 0) + busyMs);
+  const rows = new Map<
+    string,
+    { rawName: string; process: ThreadProcess; busyMs: number; housekeeping: boolean }
+  >();
+
+  for (const [key, slices] of slicesByKey) {
+    const entry = meta.get(key);
+    if (!entry || !inScope(entry)) continue;
+    const busyMs = busyMsFromSlices(slices);
+    if (busyMs <= 0) continue;
+
+    const pooled = isPooledThread(entry.name);
+    const id = pooled ? entry.name : (displayNameByKey.get(key) ?? entry.name);
+    const proc = classifyProcess(entry.name, {
+      inRendererProcess: rendererPid !== undefined && entry.pid === rendererPid,
+    });
+    const existing = rows.get(id);
+    if (existing) {
+      existing.busyMs += busyMs;
+    } else {
+      rows.set(id, {
+        rawName: entry.name,
+        process: proc,
+        busyMs,
+        housekeeping: HOUSEKEEPING_THREADS.has(entry.name),
+      });
+    }
   }
 
   const threads: ThreadOccupancy[] = [];
-  for (const [threadName, busyMs] of byName) {
+  for (const [name, info] of rows) {
     threads.push({
-      name: threadName,
-      process: classifyProcess(threadName),
-      busyMs: Math.round(busyMs * 10) / 10,
-      percent: Math.min(100, Math.round((busyMs / divisor) * 1000) / 10),
-      ...(HOUSEKEEPING_THREADS.has(threadName) ? { housekeeping: true } : {}),
+      name,
+      process: info.process,
+      busyMs: Math.round(info.busyMs * 10) / 10,
+      percent: Math.min(100, Math.round((info.busyMs / divisor) * 1000) / 10),
+      ...(info.housekeeping ? { housekeeping: true } : {}),
     });
   }
 
   // Keep an idle main thread visible; drop everything else that did nothing.
-  if (!threads.some((thread) => thread.process === "renderer")) {
+  if (!threads.some((thread) => thread.name === "CrRendererMain")) {
     threads.push({ name: "CrRendererMain", process: "renderer", busyMs: 0, percent: 0 });
   }
 

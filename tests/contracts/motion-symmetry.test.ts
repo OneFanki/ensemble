@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -29,7 +29,7 @@ import { describe, expect, it } from "vitest";
  * only way one closes is the OS window being destroyed — there is no in-page
  * exit to animate.
  */
-const dirs = ["components", "components/ui"].map((dir) =>
+const dirs = ["components", "components/ui", "components/browser"].map((dir) =>
   join(process.cwd(), "src", "renderer", "src", dir),
 );
 
@@ -49,8 +49,10 @@ function animationDeclarations(css: string): Array<{ name: string; selector: str
   for (const block of css.split("}")) {
     const match = /animation:\s*([a-z][\w-]*)/i.exec(block);
     if (!match) continue;
+    const name = match[1];
+    if (!name) continue;
     const selector = (block.split("{")[0] ?? "").trim();
-    out.push({ name: match[1]!, selector });
+    out.push({ name, selector });
   }
   return out;
 }
@@ -70,9 +72,12 @@ describe("every entrance has an exit", () => {
       // Bound names (`:name="…"`) are skipped: the classes they resolve to are
       // chosen at runtime and cannot be matched statically.
       for (const match of css.matchAll(/<Transition(?:Group)?\s[^>]*?\sname="([\w-]+)"/g)) {
-        const transition = match[1]!;
+        const transition = match[1] ?? "";
         const leave = new RegExp(`\\.${transition}-leave-active\\s*\\{`);
-        expect(leave.test(css), `${name}: <Transition name="${transition}"> has no .${transition}-leave-active`).toBe(true);
+        expect(
+          leave.test(css),
+          `${name}: <Transition name="${transition}"> has no .${transition}-leave-active`,
+        ).toBe(true);
       }
       // An entrance keyframe may only be declared from an enter class, unless
       // the file also declares its exit keyframe (the self-owned shape).
@@ -97,7 +102,7 @@ describe("every entrance has an exit", () => {
       const css = readFileSync(path, "utf8");
       const name = path.slice(path.lastIndexOf("\\") + 1);
       for (const match of css.matchAll(/<Transition(?:Group)?\s[^>]*?\sname="([\w-]+)"/g)) {
-        const transition = match[1]!;
+        const transition = match[1] ?? "";
         // The enter class may carry an animation or a transition — both are
         // real entrances; the failure is a class with neither.
         const enter = new RegExp(`\\.${transition}-enter-active\\s*\\{[^}]*(animation|transition)`);

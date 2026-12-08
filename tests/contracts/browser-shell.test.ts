@@ -25,10 +25,14 @@ const TOKENS = readFileSync(
   join(process.cwd(), "src", "renderer", "src", "styles", "tokens.css"),
   "utf8",
 );
-const BROWSER = readFileSync(
+const BROWSER_PAGE = readFileSync(
   join(process.cwd(), "src", "renderer", "src", "components", "BrowserPage.vue"),
   "utf8",
 );
+const BROWSER = [
+  BROWSER_PAGE,
+  readTreeSources("src/renderer/src/components/browser", [".vue"]),
+].join("\n");
 const MAIN = readTreeSources("src/main", [".ts"]);
 const SETTINGS = readFileSync(
   join(process.cwd(), "src", "renderer", "src", "components", "SettingsPage.vue"),
@@ -246,11 +250,12 @@ describe("the account bar", () => {
   it("puts the bar before the strip, in one row", () => {
     // Markup order is the assertion: the accounts sit at the left end of the
     // window's first row, the tabs to their right.
-    const bar = BROWSER.indexOf("<AccountRail");
-    const strip = BROWSER.indexOf('class="tabstrip"');
+    const bar = BROWSER_PAGE.indexOf("<AccountRail");
+    const strip = BROWSER_PAGE.indexOf("<BrowserTabStrip");
     expect(bar).toBeGreaterThan(0);
     expect(strip).toBeGreaterThan(0);
     expect(bar).toBeLessThan(strip);
+    expect(BROWSER).toContain('class="tabstrip"');
     expect(ruleBody(BROWSER, ".top-row")).toMatch(/display:\s*flex/);
   });
 

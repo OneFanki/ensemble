@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
 /**
  * Guards the app's hover labels.
@@ -23,7 +24,10 @@ import { describe, expect, it } from "vitest";
  */
 const read = (path: string): string => readFileSync(join(process.cwd(), path), "utf8");
 
-const browser = read("src/renderer/src/components/BrowserPage.vue");
+const browser = [
+  read("src/renderer/src/components/BrowserPage.vue"),
+  readTreeSources("src/renderer/src/components/browser", [".vue"]),
+].join("\n");
 const rail = read("src/renderer/src/components/AccountRail.vue");
 const directive = read("src/renderer/src/directives/tooltip.ts");
 
@@ -80,7 +84,7 @@ describe("hover labels", () => {
     // `Modal` elsewhere may pass a `title` prop, which is a dialog heading, not
     // a hover label — hence the slice ends at the template's close.)
     const bar = rail.slice(rail.indexOf("<template>"), rail.lastIndexOf("</template>"));
-    expect(bar).toContain('v-tooltip="t(\'app.railAccountsHint\')"');
+    expect(bar).toContain("v-tooltip=\"t('app.railAccountsHint')\"");
     expect(bar).toContain('v-tooltip="labelOf(item)"');
     expect(bar).not.toMatch(/:title="t\('app\./);
     expect(bar).not.toMatch(/\s:title="/);
@@ -117,15 +121,9 @@ describe("hover labels", () => {
 
   it("leaves no native title on the browser toolbar", () => {
     // Every `title` left in the toolbar would be a control whose hint the app
-    // cannot draw. The two survivors below are page URLs, which is a different
-    // job: the OS tooltip truncates a long URL and lets the user read it.
-    // The slice ends at the work area, not at a control inside the toolbar: a
-    // marker that moves out of the toolbar would make `indexOf` return -1, and
-    // slicing to -1 silently covers the rest of the file instead of failing.
-    const toolbar = browser.slice(
-      browser.indexOf('<div class="toolbar"'),
-      browser.indexOf('<div class="work-area">'),
-    );
+    // cannot draw. The two survivors are data strings (download path and
+    // message detail), not i18n tooltip keys `t(...)`.
+    const toolbar = readTreeSources("src/renderer/src/components/browser", [".vue"]);
     expect(toolbar.length).toBeGreaterThan(0);
     expect(toolbar).not.toMatch(/:title="t\(/);
   });

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
 /**
  * Controls are components, not class names.
@@ -133,7 +134,10 @@ describe("the address bar and the new-tab search box are one control", () => {
    * resolved to a deep brown gold that read as a dirty line. The rule is not
    * "they look similar"; it is that neither owns a focus style any more.
    */
-  const browser = readFileSync(join(root, "components/BrowserPage.vue"), "utf8");
+  const browser = [
+    readFileSync(join(root, "components/BrowserPage.vue"), "utf8"),
+    readTreeSources("src/renderer/src/components/browser", [".vue"]),
+  ].join("\n");
   const newTab = readFileSync(join(root, "components/NewTabPage.vue"), "utf8");
   const shell = readFileSync(join(uiDir, "InputShell.vue"), "utf8");
 

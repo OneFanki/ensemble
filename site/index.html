@@ -1089,14 +1089,13 @@
                   <path d="M18 15.5 19 18l2.5 1-2.5 1-1 2.5-1-2.5L14.5 19l2.5-1 1-2.5Z" />
                 </svg>
               </span>
-              <h3 data-zh>AI 直接录入</h3>
-              <h3 data-en>AI does the data entry</h3>
+              <h3 data-zh>渐进式 MCP 与 Playwright 兼容</h3>
+              <h3 data-en>Progressive MCP &amp; Playwright scripts</h3>
               <p data-zh>
-                给 AI 一个测试环境和超管账号，它能登录后台、把账号建齐存好。
+                默认按需加载工具说明，省下八成以上上下文开销；内置标签页可直接跑 Playwright 风格脚本，录好的流程一键导出标准 <code>.spec.ts</code>。
               </p>
               <p data-en>
-                Give it a test environment and a super-admin login; it signs in and records every
-                account for you.
+                Loads full tool schemas on demand to save over 80% of context tokens; run Playwright-style scripts directly in signed-in tabs and export flows to standard <code>.spec.ts</code> files.
               </p>
             </article>
           </div>
@@ -1215,6 +1214,10 @@
                 window, so you can watch and take over any time.
               </p>
               <ul>
+                <li data-zh><b>渐进式工具发现</b>：默认只广播 <code>describe_tools</code> 与 <code>call_tool</code>，附带一句话分组速览，按需读取完整 schema；也可在设置页切回完整列表。</li>
+                <li data-en><b>Progressive tool discovery</b>: advertises <code>describe_tools</code> (with a one-line grouped catalog) and <code>call_tool</code> by default, loading full schemas on demand — or switch back to the full list in Settings.</li>
+                <li data-zh><b>Playwright 风格脚本与导出</b>：用 <code>run_browser_script</code> 在已登录页面直接运行 <code>page</code> / <code>expect</code> 异步脚本；走通的流程可一键导出为标准 <code>.spec.ts</code> 测试文件，密码自动改为读取环境变量。</li>
+                <li data-en><b>Playwright-style scripts &amp; export</b>: run async <code>page</code> / <code>expect</code> scripts inside signed-in tabs via <code>run_browser_script</code>, and export saved flows to standalone <code>.spec.ts</code> tests with secrets read from environment variables.</li>
                 <li data-zh>四档权限：读 / 写 / 运行 / 删除，后三档由设置页开关控制。</li>
                 <li data-en>Four permission tiers: read / write / run / delete — the last three are toggles in settings.</li>
                 <li data-zh>删除类工具必须显式传 <code>confirm: true</code>。</li>
@@ -1239,14 +1242,13 @@
 各配一个管理员，密码统一 <span class="str">Tenant-1234</span>。
 把这四个账号都存进 Ensemble，逐个打开检查。
 
-<span class="com">// AI 调用</span>
-create_site        <span class="com">→ 站点 + 租户名字段 + 默认密码</span>
-create_identity    <span class="com">→ 超管</span>
-open_browser_tab   <span class="com">→ 以超管身份打开，自动填充</span>
-read_browser_page  <span class="com">→ 读懂租户表单</span>
-type_browser_text  <span class="com">→ 填租户与初始密码</span>
-create_identities  <span class="com">→ 逐个存账号，各带自己的租户名</span>
-open_browser_tab   <span class="com">→ 逐个打开，供人工检查</span></code></pre>
+<span class="com">// AI 渐进式查阅并一步跑通</span>
+describe_tools       <span class="com">→ 按需加载所需工具的 schema</span>
+open_browser_tab     <span class="com">→ 以超管身份打开，自动填充登录</span>
+run_browser_script   <span class="com">→ 用 Playwright 风格 page / expect 建齐三个租户</span>
+create_identities    <span class="com">→ 存好四个账号，各带自己的租户名</span>
+save_flow            <span class="com">→ 沉淀为可复用流程</span>
+export_flow_playwright <span class="com">→ 导出标准 .spec.ts 直接进 CI</span></code></pre>
 
             <pre class="code" data-en><code><span class="com">// You only say this once</span>
 Set up <span class="str">http://localhost:3000</span> in the embedded browser for me.
@@ -1256,13 +1258,12 @@ each with one admin, password <span class="str">Tenant-1234</span>.
 Save all four accounts into Ensemble, then open them one by one to check.
 
 <span class="com">// What the AI calls</span>
-create_site        <span class="com">→ site + tenant field + default password</span>
-create_identity    <span class="com">→ the super admin</span>
-open_browser_tab   <span class="com">→ open as super admin, filled automatically</span>
-read_browser_page  <span class="com">→ read the tenant form</span>
-type_browser_text  <span class="com">→ tenant name and initial password</span>
-create_identities  <span class="com">→ save each account with its own tenant</span>
-open_browser_tab   <span class="com">→ open them one by one for review</span></code></pre>
+describe_tools       <span class="com">→ load only the tool schemas it needs</span>
+open_browser_tab     <span class="com">→ open as super admin, auto-filled login</span>
+run_browser_script   <span class="com">→ run Playwright-style page / expect script</span>
+create_identities    <span class="com">→ save all four accounts with tenant fields</span>
+save_flow            <span class="com">→ keep the verified flow for reuse</span>
+export_flow_playwright <span class="com">→ export standalone .spec.ts for CI</span></code></pre>
           </div>
         </div>
       </section>

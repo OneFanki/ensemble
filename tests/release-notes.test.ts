@@ -52,10 +52,20 @@ describe("release notes extraction", () => {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const real = readFileSync(join(process.cwd(), "CHANGELOG.md"), "utf8");
-    for (const version of ["0.1.0", "0.2.0", "0.3.0"]) {
+    for (const version of ["2.0.0", "2.2.0", "2.4.1"]) {
       const notes = extractReleaseNotes(real, version);
       expect(notes, `${version} must have release notes`).toBeDefined();
       // Both languages, so a release is readable for either audience.
+      expect(notes).toContain("### 中文");
+      expect(notes).toContain("### English");
+    }
+    const archived = readFileSync(
+      join(process.cwd(), "docs", "changelog", "archive-0x-1x.md"),
+      "utf8",
+    );
+    for (const version of ["0.1.0", "0.2.0", "0.3.0"]) {
+      const notes = extractReleaseNotes(archived, version);
+      expect(notes, `${version} must remain in archive`).toBeDefined();
       expect(notes).toContain("### 中文");
       expect(notes).toContain("### English");
     }

@@ -30,6 +30,15 @@ in one click, credentials fill themselves, and several accounts stay online at o
 each other. When you need two pictures next to each other, pop a page out to its own window or open
 another Ensemble window.
 
+## How it compares
+
+| Aspect | Chrome Profiles | Playwright / Cypress | Antidetect Browsers | **Ensemble** |
+| --- | --- | --- | --- | --- |
+| Side-by-side multi-account QA | Manual windows and bookmarks; no site/account model | Headless scripts built to tear down, not daily interactive inspection | Built for account farming; often closed-source with cloud sync | Sites, identities, and accounts as first-class objects; switch or pop out side by side |
+| Auto-login & credential safety | Lives in browser password manager; hard to isolate per test role | Hand-rolled login scripts and `.env` plumbing | Often cloud-hosted or plaintext | OS keychain encryption + optional master password; write-only over MCP |
+| AI collaboration | No native protocol without custom extensions | Scriptable, but awkward for a human to watch and take over mid-run | None | Built-in progressive MCP + per-origin approval gate; watch live and take over anytime |
+| Reusable tests | No script export | Full hand-authored code from scratch | None | Run Playwright-style `page`/`expect` scripts in live tabs; export saved flows to `.spec.ts` |
+
 ## Three concepts
 
 | | |
@@ -54,26 +63,35 @@ another Ensemble window.
 - The **running strip** in a screen corner (optional) lists every open account window — click to
   switch, minimized windows come back
 
-## AI access
+## AI access & Playwright compatibility
 
-Turn on AI access in settings and paste the config snippet into any MCP client (Claude Code, ZCode,
-…). The AI can create sites, record accounts, and drive the embedded browser directly: read pages,
-click, fill forms, take screenshots, check sessions. Give it a test-environment URL and a super-admin
-login, and it sets up every tenant account for you to review one by one.
+Turn on AI access in settings and paste the endpoint config into any MCP client that supports Streamable HTTP (Claude Code, Cursor, Codex, ZCode, …):
 
-An operation that works once can be saved as a flow with `save_flow`; switching tenant names or plans
-becomes a single `run_flow`. Flows are listed, edited and run on the settings page.
+```json
+{
+  "mcpServers": {
+    "ensemble": {
+      "url": "http://127.0.0.1:47821/mcp",
+      "headers": {
+        "Authorization": "Bearer <local token copied from Settings>"
+      }
+    }
+  }
+}
+```
 
-A few hard edges:
+- **Progressive tool discovery (default)**: Instead of flooding every turn with 70+ full JSON Schemas, Ensemble advertises two compact entry tools — `describe_tools` (carrying a grouped one-line catalog) and `call_tool`. The AI loads full schemas only for the tools it actually needs, cutting tool-definition token overhead by over 80%. Switch back to "Full list" in Settings anytime.
+- **Playwright-style scripts & `.spec.ts` export**: Call `run_browser_script` to execute multi-step async Playwright-style scripts (`page` and `expect`) inside already-signed-in tabs in a single round trip. Save working sequences as flows with `save_flow`, then export them from the Flows page or via `export_flow_playwright` as standalone `@playwright/test` `.spec.ts` files — secrets automatically turn into `process.env.*` reads for CI.
+- **Human-in-the-loop**: Give your AI a staging URL and a super-admin login; it sets up tenant accounts and opens pages in the same main window where you can watch and take over immediately.
 
-- Passwords are write-only: they go into the OS keychain (optionally behind a master password), and
-  no tool reads them back
+Hard boundaries:
+
+- Passwords are write-only: they go into the OS keychain (optionally behind a master password), and no tool reads them back
 - Delete tools require an explicit `confirm: true`
 - Every call appends an audit line; passwords, passphrases and tokens are redacted
-- In the default identity the AI is read-only: clicking and typing need per-site approval, and an
-  unapproved site pops an authorization card first
-- An address written inside a page cannot steer the AI's navigation — that is the prompt-injection
-  defence
+- In the default identity the AI is read-only: clicking, typing and scripts need per-site approval, and an unapproved site pops an authorization card first
+- An address written inside a page cannot steer the AI's navigation — that is the prompt-injection defence
+- Local-first with zero telemetry: all workspace data and audit logs stay on your machine
 
 <p align="center">
   <img src="docs/screenshots/ai-policy.png" alt="AI permissions: four tiers and the origin allow-list" width="900" />
@@ -85,8 +103,7 @@ A few hard edges:
   and filled in one click
 - **Batch launch**: tick several accounts and open them all; **login capture** prompts to save after
   a manual sign-in
-- **DevTools**: F12 opens the current page's own DevTools, with device emulation and the performance
-  monitor
+- **DevTools**: F12 opens the current page's own DevTools, with device emulation, a live performance monitor, and per-thread/Worker CPU tracing
 - **Bookmarks**: a folder tree, importable from your local Edge / Chrome / Firefox; the blank page
   doubles as the search field
 - **Data**: export and import the whole workspace (passwords optional, encrypted with a passphrase);

@@ -72,7 +72,10 @@ describe("reorder wiring contract", () => {
      * affordance must not creep back alongside it. A handle next to a sorted list
      * is a control that does nothing.
      */
-    const accountPage = read("src/renderer/src/components/IdentitiesPage.vue");
+    const accountPage = [
+      read("src/renderer/src/components/IdentitiesPage.vue"),
+      readTreeSources("src/renderer/src/components/identities", [".vue", ".ts"]),
+    ].join("\n");
     expect(accountPage).toMatch(/\.sort\(\(a, b\) =>/);
     expect(accountPage).toMatch(/localeCompare/);
     expect(accountPage).not.toMatch(/class="group-grip"/);

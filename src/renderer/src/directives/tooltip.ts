@@ -18,7 +18,7 @@
  * the pointer is on one control — so a singleton is not a shortcut, it is the
  * accurate model, and it keeps the document from collecting empty nodes.
  */
-import type { Directive, DirectiveBinding } from "vue";
+import type { ObjectDirective } from "vue";
 
 type Placement = "bottom" | "top";
 
@@ -65,8 +65,43 @@ const bound = new WeakMap<HTMLElement, Bound>();
 
 let host: HTMLDivElement | null = null;
 let active: HTMLElement | null = null;
+let pending: HTMLElement | null = null;
 let showTimer: ReturnType<typeof setTimeout> | undefined;
-let hideTimer: ReturnType<typeof setTimeout> | undefined;
+let globalListenersAttached = false;
+
+function onGlobalKeyDown(event: KeyboardEvent): void {
+  if (event.key === "Escape") hide();
+}
+
+function onVisibilityChange(): void {
+  if (document.hidden) hide();
+}
+
+function ensureGlobalListeners(): void {
+  if (globalListenersAttached) return;
+  globalListenersAttached = true;
+  // Moving straight into a `<webview>` guest, dragging a tab (`draggable`),
+  // scrolling a strip, or switching windows can bypass the anchor's own
+  // `pointerleave`. Any of these signals means the pointer context has moved on.
+  window.addEventListener("blur", hide);
+  window.addEventListener("scroll", hide, true);
+  document.documentElement?.addEventListener("pointerleave", hide);
+  document.addEventListener("dragstart", hide, true);
+  document.addEventListener("keydown", onGlobalKeyDown, true);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+}
+
+function isFocusVisible(element: HTMLElement): boolean {
+  try {
+    return typeof element.matches === "function" && element.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
+function hasVisibleBox(rect: DOMRect): boolean {
+  return rect.width > 0 || rect.height > 0;
+}
 
 function ensureHost(): HTMLDivElement {
   if (host?.isConnected) return host;
@@ -83,9 +118,8 @@ function ensureHost(): HTMLDivElement {
 
 function clearTimers(): void {
   if (showTimer !== undefined) clearTimeout(showTimer);
-  if (hideTimer !== undefined) clearTimeout(hideTimer);
   showTimer = undefined;
-  hideTimer = undefined;
+  pending = null;
 }
 
 /**
@@ -93,9 +127,13 @@ function clearTimers(): void {
  * would put it somewhere unreadable: past a window edge, or over the control's
  * own row of neighbours.
  */
-function place(element: HTMLElement, placement: Placement = "bottom"): void {
-  const node = ensureHost();
+function place(element: HTMLElement, placement: Placement = "bottom"): boolean {
   const anchor = element.getBoundingClientRect();
+  // Detached or `display: none` elements report a 0×0 rect at (0, 0), which
+  // would otherwise pin a ghost label to the window's top-left corner.
+  if (!hasVisibleBox(anchor)) return false;
+
+  const node = ensureHost();
   const width = node.offsetWidth;
   const height = node.offsetHeight;
 
@@ -113,26 +151,37 @@ function place(element: HTMLElement, placement: Placement = "bottom"): void {
   if (top + height > window.innerHeight - EDGE) top = above;
 
   node.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+  return true;
 }
 
 function show(element: HTMLElement, options: TooltipOptions): void {
   // Text can be empty now: a control whose visible label is hidden in a narrow
   // layout has a tooltip, and the same control in a wide layout does not. An
   // empty label would paint an empty box, so it is treated as "no tooltip".
-  if (!options.text) {
-    if (active === element) hide();
+  if (!options.text || !element.isConnected) {
+    if (active === element || pending === element) hide();
     return;
   }
+  ensureGlobalListeners();
   const node = ensureHost();
   render(node, options);
+  if (!place(element, options.placement)) {
+    hide();
+    return;
+  }
   active = element;
-  place(element, options.placement);
   // A frame between writing the text and revealing it lets the browser lay the
   // label out first; without it the first tooltip of a session appears at the
   // previous label's width for one frame.
   requestAnimationFrame(() => {
-    if (active !== element) return;
-    place(element, options.placement);
+    if (active !== element || !element.isConnected) {
+      if (active === element) hide();
+      return;
+    }
+    if (!place(element, options.placement)) {
+      hide();
+      return;
+    }
     node.classList.add("visible");
   });
 }
@@ -143,8 +192,9 @@ function hide(): void {
   host?.classList.remove("visible");
 }
 
-export const vTooltip: Directive<HTMLElement, string | TooltipOptions> = {
+export const vTooltip: ObjectDirective<HTMLElement, string | TooltipOptions> = {
   mounted(element, binding) {
+    ensureGlobalListeners();
     // Listeners are attached even when the text is empty: the text can be
     // filled in later (a label that only appears when its button is icon-only),
     // and a directive that skipped binding would never pick that up.
@@ -154,22 +204,34 @@ export const vTooltip: Directive<HTMLElement, string | TooltipOptions> = {
       options,
       onEnter: () => {
         clearTimers();
-        showTimer = setTimeout(() => show(element, entry.options), SHOW_DELAY);
+        pending = element;
+        showTimer = setTimeout(() => {
+          if (pending !== element) return;
+          pending = null;
+          show(element, entry.options);
+        }, SHOW_DELAY);
       },
       onLeave: () => {
-        clearTimers();
+        if (pending === element) clearTimers();
         // Deliberately not delayed: a label that lingers after the pointer has
         // left sits on top of whatever the user moved on to.
         if (active === element) hide();
       },
-      onFocus: () => show(element, entry.options),
-      onBlur: () => {
-        if (active === element) hide();
+      onFocus: () => {
+        // Mouse clicks and window-refocus restore DOM focus without moving the
+        // pointer onto the control; only keyboard focus should open a hover label.
+        if (!isFocusVisible(element)) return;
+        clearTimers();
+        show(element, entry.options);
       },
-      // The control's own action usually opens a menu or a panel; leaving a
-      // label underneath it covers the thing the click produced.
+      onBlur: () => {
+        if (active === element || pending === element) hide();
+      },
+      // The control's own action usually opens a menu or closes the tab; cancel
+      // any pending timer as well as an already-visible label so it never pops
+      // after the press.
       onPress: () => {
-        if (active === element) hide();
+        if (active === element || pending === element) hide();
       },
     };
 
@@ -203,7 +265,7 @@ export const vTooltip: Directive<HTMLElement, string | TooltipOptions> = {
     element.removeEventListener("blur", entry.onBlur);
     element.removeEventListener("pointerdown", entry.onPress);
     bound.delete(element);
-    if (active === element) hide();
+    if (active === element || pending === element) hide();
   },
 };
 

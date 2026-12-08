@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readSource, readTreeSources } from "./_helpers";
 
 /**
  * The manager must not move *pages'* pixels.
@@ -22,8 +21,11 @@ import { describe, expect, it } from "vitest";
  * This is a wiring rule, so it is checked against the source rather than
  * exercised at runtime: a unit test cannot fabricate an Electron view tree.
  */
-const BROWSER = readFileSync(join(process.cwd(), "src", "main", "embedded", "browser.ts"), "utf8");
-const SURFACE = readFileSync(join(process.cwd(), "src", "main", "embedded", "surface.ts"), "utf8");
+const BROWSER = [
+  readSource("src/main/embedded/browser.ts"),
+  readSource("src/main/embedded/devtools.ts"),
+].join("\n");
+const SURFACE = readSource("src/main/embedded/surface.ts");
 
 describe("the manager addresses pages through a carrier-neutral surface", () => {
   it("never positions a page through a window's child-view tree", () => {
@@ -40,7 +42,7 @@ describe("the manager addresses pages through a carrier-neutral surface", () => 
     // Anchored on the opening method: a `WebContentsView` created anywhere else
     // is a page that main is positioning again.
     expect(BROWSER).toMatch(
-      /async openDevTools\(tabId: string\): Promise<void> \{[\s\S]*?new WebContentsView\([\s\S]*?contentView\.addChildView\(view\)/,
+      /async function openDevToolsImpl[\s\S]*?new WebContentsView\([\s\S]*?contentView\.addChildView\(view\)/,
     );
   });
 
@@ -48,7 +50,7 @@ describe("the manager addresses pages through a carrier-neutral surface", () => 
     // Rebuilding on every toggle would throw away console history, which is the
     // one thing a DevTools panel is used for across a session.
     expect(BROWSER).toMatch(
-      /if \(tab\.devtools\) \{\s*this\.placeDevTools\(tab\);\s*this\.emitState\(\);\s*return;/,
+      /if \(tab\.devtools\) \{\s*(?:this\.placeDevTools\(tab\)|placeDevToolsImpl\(host, tab\));\s*(?:this|host)\.emitState\(\);\s*return;/,
     );
   });
 

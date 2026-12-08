@@ -53,25 +53,12 @@ import {
   buildFillExpression,
   type AuthTokenSource,
 } from "@core/cdp/login";
-import {
-  type PerfSample,
-  type RawMetrics,
-  deriveSample,
-  perfWindowSummary,
-  pushSample,
-} from "@core/cdp/performance";
+import type { PerfSample, RawMetrics } from "@core/cdp/performance";
 import { shouldSleepPage, sleepExemptReason } from "@core/cdp/sleep";
 import type { SleepCandidate } from "@core/cdp/sleep";
-import {
-  aggregateThreads,
-  mergeThreadWindows,
-  threadLabel,
-  type ThreadOccupancy,
-  type TraceEvent,
-} from "@core/cdp/tracing";
+import type { ThreadOccupancy } from "@core/cdp/tracing";
 import type { MissingCredentialReason } from "@core/credentials/vault";
 import { t } from "@core/i18n/translate";
-import { primeDevToolsFrontendLanguage } from "./devtools-language";
 import { flattenPngOntoWhite, pngIsFlat } from "./png";
 import { type AiPageContext, aiOriginOf } from "@shared/ai-policy";
 import {
@@ -128,7 +115,112 @@ import {
   ZOOM_STEPS,
 } from "@shared/embedded";
 import type { FlowRunResult, FlowStep } from "@shared/flows";
+import {
+  beginDevToolsResizeImpl,
+  cellOfImpl,
+  closeDevToolsImpl,
+  type DevToolsHost,
+  dropDevToolsImpl,
+  endDevToolsResizeImpl,
+  fitPageBesidePanelImpl,
+  openDevToolsImpl,
+  parkDevToolsImpl,
+  placeDevToolsImpl,
+  setDevtoolsParkedImpl,
+  splitWidthImpl,
+  toggleDevToolsForFocusedPageImpl,
+} from "./devtools";
 import { runEmbeddedFlow } from "./flow-runner";
+import {
+  BEFOREUNLOAD_HINT,
+  clearDialogImpl,
+  DIALOG_AUTO_DISMISS_MS,
+  DIALOG_BLOCKING_HINT,
+  DialogInterruptedError,
+  type DialogOpenedInfo,
+  dialogOpenedFieldsImpl,
+  dialogStatusImpl,
+  handleDialogImpl,
+  openDialogWaitImpl,
+  type PageDialogsHost,
+  recordUnloadBlockImpl,
+  throwIfDialogOpenImpl,
+  trackDialogsImpl,
+  withDialogHintImpl,
+} from "./page-dialogs";
+import {
+  announceZoomImpl,
+  applyDeviceImpl,
+  type PageEmulationHost,
+  setDeviceImpl,
+  setEmulationImpl,
+  setMouseTouchImpl,
+  setViewportImpl,
+  stopTouchCursorPollerImpl,
+  syncTouchCursorPollerImpl,
+  tickTouchCursorImpl,
+  zoomByImpl,
+} from "./page-emulation";
+import {
+  addInitScriptImpl,
+  authProbeImpl,
+  authProbeOfIdentityImpl,
+  cancelScriptImpl,
+  fillLoginImpl,
+  findInTabImpl,
+  isOnScreenImpl,
+  listInitScriptsImpl,
+  type PageCaptureHost,
+  removeInitScriptImpl,
+  replayInitScriptsImpl,
+  screenshotImpl,
+  stopFindImpl,
+  zoomFactorOfImpl,
+} from "./page-capture";
+import {
+  fillFormImpl,
+  multiMatchWarning,
+  type PageTypingWaitHost,
+  typeImpl,
+  typeIntoImpl,
+  waitImpl,
+} from "./page-typing-wait";
+import {
+  attributesImpl,
+  elementInfoImpl,
+  findElementsImpl,
+  type PageInspectHost,
+  probeEventLoopImpl,
+  resolveActionTargetImpl,
+  snapshotDomImpl,
+  visibilityImpl,
+} from "./page-inspect";
+import {
+  clickImpl,
+  dragImpl,
+  hoverImpl,
+  type PagePointerHost,
+  pressKeysImpl,
+  scrollImpl,
+  setCheckedImpl,
+  setFilesImpl,
+} from "./page-pointer";
+import {
+  armAiIdleTimerImpl,
+  armThreadAiIdleTimerImpl,
+  measurePerformanceImpl,
+  noteAiActivityImpl,
+  type PerfMeasureResult,
+  type PerfMonitorHost,
+  readPerfHistoryImpl,
+  setThreadSamplingImpl,
+  showDevtoolsTabImpl,
+  startPerfSamplingImpl,
+  startThreadSamplingImpl,
+  stopPerfSamplingImpl,
+  stopThreadSamplingImpl,
+  threadSnapshotImpl,
+} from "./perf-monitor";
 import type { AppSettings, LayoutId, RoleColor, SlotRect } from "@shared/types";
 import {
   app,
@@ -171,7 +263,6 @@ const SLEEP_SWEEP_DEFAULT_MS = 10_000;
  * human to read a confirm and for an AI step to answer it, and short enough that
  * the page comes back on its own.
  */
-const DIALOG_AUTO_DISMISS_MS = 30_000;
 
 /**
  * How long a dispatched wheel event gets to reach the page.
@@ -188,7 +279,6 @@ const DIALOG_AUTO_DISMISS_MS = 30_000;
  * mid-call). Reaching it means the position read-back is the only evidence
  * there is, which is exactly the old behaviour.
  */
-const WHEEL_DELIVERY_TIMEOUT_MS = 6_000;
 
 /**
  * 对话框挡路时，返回体与报错共用的一句话。
@@ -196,23 +286,14 @@ const WHEEL_DELIVERY_TIMEOUT_MS = 6_000;
  * 动作工具在对话框打开时返回结构化结果（dialog + hint），读工具把它作为
  * 报错抛出；两种出口都必须说清同一件事：先看弹窗、再答弹窗、然后重试。
  */
-const DIALOG_BLOCKING_HINT =
-  "用 read_browser_dialog 确认内容，用 handle_browser_dialog 回答（accept: true 为确定），然后再继续。";
 
 /**
  * beforeunload 被拦时的说明。页面没有被阻塞，缺的是一次去留决定。
  */
-const BEFOREUNLOAD_HINT =
-  "离开被页面的 beforeunload 处理器拦下了，页面还留在原地且可以继续操作。" +
-  "用 handle_browser_dialog 决定：accept: true 离开（会重新发起刚才那次导航），accept: false 留下。";
 
 /**
  * 页面事件循环探针失败时的说明。
  */
-const LOOP_BLOCKED_HINT =
-  "页面事件循环已阻塞（页内定时器持续不运行）。常见原因是页面调用了本环境不支持的 " +
-  "prompt()，或一段脚本把主线程卡死；CDP 的读取走别的通道所以仍能返回，不代表页面正常。" +
-  "这个页面无法继续驱动，建议关闭标签页重开。";
 
 /**
  * 「截出来的是一张纯色图」的专用错误。
@@ -239,29 +320,6 @@ class FlatCaptureError extends Error {
  * 事件信号。动作工具捕获它换回结构化返回（dialog + hint）；读工具让它
  * 直接冒出去，message 本身就是完整指引。
  */
-class DialogInterruptedError extends Error {
-  readonly dialog: {
-    type: string;
-    message: string;
-    defaultPrompt?: string;
-    url?: string;
-  };
-
-  constructor(dialog: {
-    type: string;
-    message: string;
-    defaultPrompt?: string;
-    url?: string;
-  }) {
-    const brief = dialog.message.replace(/\s+/g, " ").trim().slice(0, 120);
-    super(
-      `页面弹出了一个 ${dialog.type} 弹窗：「${brief}」，这条命令已提前中断，页面与弹窗保持原样。` +
-        DIALOG_BLOCKING_HINT,
-    );
-    this.name = "DialogInterruptedError";
-    this.dialog = dialog;
-  }
-}
 
 /**
  * 动作工具被「弹窗打开」打断时，返回体里的结构化片段。
@@ -269,15 +327,6 @@ class DialogInterruptedError extends Error {
  * 弹窗本身就是那次点击/按键的页面回应，所以 `ok` 仍为 true：动作已送达，
  * 接下来该做的是处理弹窗而不是重试动作。
  */
-interface DialogOpenedInfo {
-  dialog: {
-    type: string;
-    message: string;
-    defaultPrompt?: string;
-    url?: string;
-  };
-  hint: string;
-}
 
 /**
  * 每个标签页最多同时登记多少个元素句柄。
@@ -285,7 +334,6 @@ interface DialogOpenedInfo {
  * 句柄是轻量定位描述符，但一个失控的循环可以登记到内存爆掉为止；超出就淘汰
  * 最早登记的——被淘汰的 id 此后报「句柄不存在」，重新 find 一次就回来。
  */
-const ELEMENT_HANDLE_LIMIT = 64;
 
 /** The sampling knobs in force right now, already range-checked. */
 interface PerfConfig {
@@ -956,11 +1004,6 @@ function originOf(url: string): string {
  * resolveActionTarget 里已经完成，解析成功带显式 nth 重新定位；调用方自己给了
  * nth 的同理——两者都不再重复提醒。
  */
-function multiMatchWarning(target: TargetInput, count: number | undefined): string | undefined {
-  if (typeof count !== "number" || count <= 1) return undefined;
-  if (typeof target !== "string" && target.nth !== undefined) return undefined;
-  return `${describeTarget(target)} 匹配 ${count} 个元素，已操作第 1 个；要精确请用 find_browser_element 收窄或 nth`;
-}
 
 /**
  * Whether two URLs address the same document.
@@ -4825,976 +4868,82 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    * 走 `evaluate` 而不是裸 send，是为了顺带把页面呈现出来：不呈现时页内定时
    * 器同样被钳，会把「被节流」误报成「已阻塞」。
    */
+  private inspectHost(): PageInspectHost<TabRecord> {
+    return {
+      requireTab: (id) => this.requireTab(id),
+      withDialogHint: (tab, run) => this.withDialogHint(tab, run),
+    };
+  }
+
+  private pointerHost(): PagePointerHost<TabRecord> {
+    return {
+      requireTab: (id) => this.requireTab(id),
+      resolveActionTarget: (tab, target) => this.resolveActionTarget(tab, target),
+      withDialogHint: (tab, run) => this.withDialogHint(tab, run),
+    };
+  }
+
   private async probeEventLoop(tab: TabRecord): Promise<boolean> {
-    const beat = tab.cdp
-      .evaluate<unknown>("new Promise((resolve) => { setTimeout(() => resolve(true), 0); })", {
-        awaitPromise: true,
-        // 高于本地判活预算：挂死场景必须由下面的 deadline 判死，而不是等
-        // evaluate 自己的超时把结果顶成「快速失败」分支（那不指认阻塞）。
-        timeoutMs: 3_000,
-      })
-      .then((): "alive" => "alive")
-      .catch((): "failed" => "failed");
-    const deadline = new Promise<"deadline">((resolve) => {
-      const timer = setTimeout(() => resolve("deadline"), 2_500);
-      timer.unref?.();
-    });
-    const outcome = await Promise.race([beat, deadline]);
-    if (outcome === "alive") return true;
-    if (outcome === "deadline") return false;
-    // 探针命令自己失败：挂死特征要等满它自己的 1.2s 上限才会败，那时 race 早
-    // 被本地计时器赢走。能落到这里的都是快速失败（导航销毁上下文、页面关闭），
-    // 不指认阻塞。
-    return true;
+    return probeEventLoopImpl(tab);
   }
 
   async snapshotDom(tabId: string, options: { maxNodes?: number } = {}): Promise<DomSnapshot> {
-    const tab = this.requireTab(tabId);
-    /*
-     * 先探后读。
-     *
-     * 循环停摆的页面（busy loop）会让读取一直挂到命令上限——先探一次，
-     * 2.5s 内就能报出真正的原因，而不是 30 秒后的「CDP 没有响应」。
-     * 健康页面只多一次轻量求值；探针失败的那些情况（导航销毁上下文）
-     * 不指认阻塞，由后面的正常读取给出自己的错误。
-     */
-    if ((await this.probeEventLoop(tab)) === false) {
-      throw new Error(LOOP_BLOCKED_HINT);
-    }
-    // Hinted like the actions: reading the page is the first thing a caller does
-    // when an action stalls, and a bare evaluate timeout there reads as "the
-    // selector is wrong" when the real answer is "a dialog is waiting".
-    let snapshot: DomSnapshot;
-    try {
-      snapshot = await this.withDialogHint(tab, () =>
-        tab.cdp.snapshotDom(buildDomSnapshotExpression(options)),
-      );
-    } catch (error) {
-      // 读取失败时再探一次：探针通过后、读取期间页面把自己卡死的情况。
-      if (!(error instanceof DialogInterruptedError) && (await this.probeEventLoop(tab)) === false) {
-        throw new Error(LOOP_BLOCKED_HINT);
-      }
-      throw error;
-    }
-    return snapshot;
+    return snapshotDomImpl(this.inspectHost(), tabId, options);
   }
 
   async visibility(tabId: string, target: TargetInput): Promise<VisibilityProbe> {
-    const tab = this.requireTab(tabId);
-    // 观察与动作共用同一条句柄路径：句柄失效/找不到的报错照常冒出，不降级成
-    // exists: false——句柄是调用方显式登记的定位，静默换答案比报错更误导。
-    const effective = await this.resolveActionTarget(tab, target);
-    return this.withDialogHint(tab, () => tab.cdp.visibility(buildVisibilityExpression(effective)));
+    return visibilityImpl(this.inspectHost(), tabId, target);
   }
 
-  /**
-   * 按定位描述符查找元素并登记句柄，返回句柄 id 与全部匹配预览。
-   *
-   * 先按 timeoutMs 等待至少一个匹配（与 `wait` 同一套页内轮询思路：导航销毁
-   * 执行上下文时用剩余时间重试，新文档可能已经满足条件），然后登记句柄。登记
-   * 阶段允许多个匹配——「我看到三个按钮」正是调用方问的事实，收窄由调用方接着做；
-   * 只有 `nth` 越界和选择器无效这种「给了也白给」的错误在这里就报。
-   *
-   * 句柄是定位描述符的持久化（见 {@link TabRecord.elementHandles}）：页面重渲染
-   * 后同一句柄仍指向同一逻辑元素；命中多个时靠文本特征对齐，特征存进记录、
-   * 每次成功解析后更新为最近一次实际命中的那一项。
-   */
   async findElements(
     tabId: string,
     locator: TargetInput,
     options: { timeoutMs?: number } = {},
-  ): Promise<{
-    ok: true;
-    handleId: string;
-    count: number;
-    /** 登记时选中的匹配下标（nth 或 0），预览里可对号。 */
-    index: number;
-    /**
-     * 登记时是否已唯一确定元素（恰有一个匹配，或显式给了 nth）。未唯一确定的
-     * 句柄在动作里必须先解决归属：给 nth 或加收窄，否则报「匹配 N 个」。
-     */
-    resolved: boolean;
-    matches: ElementMatch[];
-  }> {
-    const tab = this.requireTab(tabId);
-    const spec = typeof locator === "string" ? { selector: locator } : locator;
-    if (!spec.selector && !spec.label && !spec.text && !spec.role) {
-      throw new Error("需要 selector、label、text 或 role 之一来定位元素（收窄字段只能配合定位字段使用）");
-    }
-    const timeoutMs = Math.min(60_000, Math.max(100, Math.trunc(options.timeoutMs ?? 5_000)));
-    const started = Date.now();
-    let found: LocatorMatches | undefined;
-    while (Date.now() - started < timeoutMs) {
-      const remaining = Math.max(200, timeoutMs - (Date.now() - started));
-      try {
-        found = await tab.cdp.evaluate<LocatorMatches>(
-          buildFindByLocatorExpression(locator, {
-            first: true,
-            ...(spec.nth !== undefined ? { nth: spec.nth } : {}),
-          }),
-          { timeoutMs: remaining + 2_000 },
-        );
-      } catch {
-        // Navigation destroyed the execution context mid-poll; the same retry
-        // `wait` does — the fresh document may already satisfy the locator.
-        found = undefined;
-      }
-      if (found && (found.count > 0 || found.reason === "invalid-selector" || found.reason === "nth-out-of-range")) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    if (!found) {
-      throw new Error(
-        `找不到匹配 ${describeTarget(locator)} 的元素：等待 ${timeoutMs}ms 内没有出现任何匹配（text 匹配的是可交互元素和有自身文字的可见元素）`,
-      );
-    }
-    if (found.reason === "invalid-selector" || found.reason === "nth-out-of-range") {
-      throw new Error(locatorErrorText(found.reason, describeTarget(locator), found.count, spec.nth));
-    }
-    if (!found.count || found.index === undefined) {
-      throw new Error(
-        `找不到匹配 ${describeTarget(locator)} 的元素：等待 ${timeoutMs}ms 内没有出现任何匹配（text 匹配的是可交互元素和有自身文字的可见元素）`,
-      );
-    }
-    /*
-     * 登记句柄。id 形如 `el-<页内自增>-<4位随机>`：自增位保证唯一，随机位防止
-     * 猜测他人句柄。每页上限 64 个，超出淘汰最早的——句柄是轻量描述符，重查
-     * 一次就回来，不值得为失控的调用方无限兜底。
-     */
-    if (!tab.elementHandles) tab.elementHandles = new Map();
-    while (tab.elementHandles.size >= ELEMENT_HANDLE_LIMIT) {
-      const oldest = tab.elementHandles.keys().next().value;
-      if (oldest === undefined) break;
-      tab.elementHandles.delete(oldest);
-    }
-    const seq = (tab.elementHandleSeq ?? 0) + 1;
-    tab.elementHandleSeq = seq;
-    const handleId = `el-${seq}-${randomBytes(2).toString("hex")}`;
-    const resolved = found.count === 1 || spec.nth !== undefined;
-    tab.elementHandles.set(handleId, {
-      locator: { ...spec },
-      trait: resolved ? (found.matches[found.index]?.text ?? null) : null,
-      createdAt: new Date().toISOString(),
-    });
-    return {
-      ok: true,
-      handleId,
-      count: found.count,
-      index: found.index,
-      resolved,
-      matches: found.matches,
-    };
+  ) {
+    return findElementsImpl(this.inspectHost(), tabId, locator, options);
   }
 
-  /**
-   * 把可能带句柄的目标解析成「当前文档里的定位 + nth」。
-   *
-   * 句柄路径是严格解析，与直接定位的宽容排名不同：先查本标签页的句柄表（查不到
-   * 按失效/不存在分别报错，绝不跨标签页找），再在页内重跑定位，然后决定取哪个——
-   * 显式 nth 按位置；唯一命中直接取；句柄记住的文本特征能唯一对齐时取它；仍然
-   * 多个就报「匹配 N 个，给 nth 或加收窄」。不猜。
-   *
-   * 解析成功即更新句柄特征为本次命中的元素：句柄从此跟随调用方最近一次实际
-   * 操作的那个元素，重排之后继续命中它。
-   */
   private async resolveActionTarget(tab: TabRecord, target: TargetInput): Promise<TargetInput> {
-    if (typeof target === "string" || !target.handle) return target;
-    const handleId = target.handle;
-    const stored = tab.elementHandles?.get(handleId);
-    if (!stored) {
-      if (tab.staleHandleIds?.has(handleId)) throw new Error(locatorStaleHandleText(handleId));
-      throw new Error(locatorUnknownHandleText(handleId));
-    }
-    const found = await tab.cdp.evaluate<LocatorMatches>(
-      buildFindByLocatorExpression(stored.locator, {
-        ...(target.nth !== undefined ? { nth: target.nth } : {}),
-        ...(stored.trait ? { trait: stored.trait } : {}),
-      }),
-    );
-    if (!found.ok || found.index === undefined) {
-      const reason = found.reason ?? "not-found";
-      throw new Error(locatorErrorText(reason, describeTarget(stored.locator), found.count, target.nth));
-    }
-    const trait = found.matches[found.index]?.text ?? null;
-    tab.elementHandles?.set(handleId, { ...stored, trait });
-    return { ...stored.locator, nth: found.index };
+    return resolveActionTargetImpl(tab, target);
   }
 
-  async click(
-    tabId: string,
-    target: TargetInput,
-  ): Promise<{
-    ok: true;
-    tag?: string;
-    text?: string;
-    selector?: string;
-    /** 直连定位命中多个时的非致命提醒；句柄与显式 nth 路径不产生。 */
-    warning?: string;
-    /**
-     * 命中判定，以按下瞬间为基准：`onTarget` 只在按下时刻与松开后回读都不在
-     * 目标上才为 false。`tag`/`text` 是按下时刻实际接收按下的元素。
-     */
-    hit?: { onTarget: boolean; tag?: string; text?: string };
-    /** 松开后的回读；点击处理里替换过 DOM 时它与 hit 不同，不代表点击没生效。 */
-    hitAfter?: { onTarget: boolean; tag?: string; text?: string };
-    /** 点击触发了 JavaScript 弹窗时：弹窗内容与后续指引。 */
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const effective = await this.resolveActionTarget(tab, target);
-    // Wrapped too: with a dialog up, the *first* thing that stalls is this
-    // evaluate, not the input dispatch below it — so a hint on the dispatch alone
-    // never fires and the caller still gets a bare CDP timeout.
-    const point = await this.withDialogHint(tab, () =>
-      tab.cdp.elementPoint(buildElementPointExpression(effective)),
-    );
-    if (!point.ok || point.x === undefined || point.y === undefined) {
-      throw new Error(`无法点击 ${describeTarget(effective)}：${point.reason ?? "unknown"}`);
-    }
-    const px = point.x;
-    const py = point.y;
-    /*
-     * clickAt 在 mousePressed 之前读一次命中（按下时刻），这里在松开之后再读
-     * 一次作回验。页面在点击处理里替换 DOM 时（按钮换掉自己、行被重渲染），
-     * 回读看到的是新元素——按按下时刻的读数那样判成 miss，就是 T4 里那种
-     * 「点击明明生效了却报 onTarget:false」的误报。所以 onTarget 取两者的或：
-     * 两次都不在目标上才算真 miss。回读仍保留为 hitAfter，供调用方看出
-     * 「点击后 DOM 动过」这个事实。
-     *
-     * 打开弹窗的那次派发在 CDP 层永远等不到回应；事件信号打断后把弹窗
-     * 直接交给调用方，而不是让它挂着等满命令上限。
-     */
-    let pressHit: { onTarget: boolean; tag?: string; text?: string } | null = null;
-    let interrupted: DialogInterruptedError | undefined;
-    try {
-      pressHit = await this.withDialogHint(tab, () => tab.cdp.clickAt(px, py));
-    } catch (error) {
-      if (error instanceof DialogInterruptedError) interrupted = error;
-      else throw error;
-    }
-    const warning = multiMatchWarning(effective, point.matchCount);
-    if (interrupted) {
-      return {
-        ok: true,
-        ...(point.tag ? { tag: point.tag } : {}),
-        ...(point.text ? { text: point.text } : {}),
-        ...(point.selector ? { selector: point.selector } : {}),
-        ...(warning ? { warning } : {}),
-        ...this.dialogOpenedFields(interrupted),
-      };
-    }
-    let hitAfter: { onTarget: boolean; tag?: string; text?: string } | undefined;
-    try {
-      hitAfter = await tab.cdp.evaluate(buildClickHitExpression(point.x, point.y));
-    } catch {
-      // Navigation right after the click destroys the context; the click still
-      // happened, so the result is reported without hit facts.
-    }
-    const onTarget = pressHit?.onTarget === true || hitAfter?.onTarget === true;
-    const hitTag = pressHit?.tag ?? hitAfter?.tag;
-    const hitText = pressHit?.text ?? hitAfter?.text;
-    const haveHit = pressHit !== null || hitAfter !== undefined;
-    const hit: { onTarget: boolean; tag?: string; text?: string } = {
-      onTarget,
-      ...(hitTag ? { tag: hitTag } : {}),
-      ...(hitText ? { text: hitText } : {}),
-    };
-    return {
-      ok: true,
-      ...(point.tag ? { tag: point.tag } : {}),
-      ...(point.text ? { text: point.text } : {}),
-      ...(point.selector ? { selector: point.selector } : {}),
-      ...(warning ? { warning } : {}),
-      ...(haveHit ? { hit } : {}),
-      ...(hitAfter ? { hitAfter } : {}),
-    };
+  async click(tabId: string, target: TargetInput) {
+    return clickImpl(this.pointerHost(), tabId, target);
   }
 
-  /**
-   * Moves the pointer over an element.
-   *
-   * The element is resolved to a point with the same expression `click` uses, so
-   * a hover and a click on the same target land on the same pixel — which is
-   * what a hover-then-click flow depends on.
-   *
-   * Returns the element it found, so a caller can tell "hovered the wrong thing"
-   * from "hovered nothing". A silent void would make a menu that never opened
-   * look like a flow bug rather than a selector bug.
-   */
-  async hover(
-    tabId: string,
-    target: TargetInput,
-  ): Promise<{
-    ok: true;
-    tag?: string;
-    text?: string;
-    selector?: string;
-    warning?: string;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const effective = await this.resolveActionTarget(tab, target);
-    const point = await this.withDialogHint(tab, () =>
-      tab.cdp.elementPoint(buildElementPointExpression(effective)),
-    );
-    if (!point.ok || point.x === undefined || point.y === undefined) {
-      throw new Error(`无法悬停 ${describeTarget(effective)}：${point.reason ?? "unknown"}`);
-    }
-    const hx = point.x;
-    const hy = point.y;
-    try {
-      await this.withDialogHint(tab, () => tab.cdp.hoverAt(hx, hy));
-    } catch (error) {
-      if (error instanceof DialogInterruptedError) {
-        return {
-          ok: true,
-          ...(point.tag ? { tag: point.tag } : {}),
-          ...(point.text ? { text: point.text } : {}),
-          ...(point.selector ? { selector: point.selector } : {}),
-          ...(multiMatchWarning(effective, point.matchCount)
-            ? { warning: multiMatchWarning(effective, point.matchCount) }
-            : {}),
-          ...this.dialogOpenedFields(error),
-        };
-      }
-      throw error;
-    }
-    const warning = multiMatchWarning(effective, point.matchCount);
-    return {
-      ok: true,
-      ...(point.tag ? { tag: point.tag } : {}),
-      ...(point.text ? { text: point.text } : {}),
-      ...(point.selector ? { selector: point.selector } : {}),
-      ...(warning ? { warning } : {}),
-    };
+  async hover(tabId: string, target: TargetInput) {
+    return hoverImpl(this.pointerHost(), tabId, target);
   }
 
-  /**
-   * Scrolls a page, or the container the target sits in.
-   *
-   * Two ways to ask, because they are different questions. With a target, the
-   * wheel lands on that element's centre, so a nested scroll container moves
-   * instead of the page. Without one, the viewport scrolls. `deltaY` is positive
-   * downwards.
-   *
-   * `scrolled` is the *real* displacement, read back from the page after the
-   * wheel: before the dispatch, every scrollable element on the chain under the
-   * point (plus the document scroller) is snapshotted; after the wheel stops
-   * moving, the same elements are read again and the report is the largest
-   * per-element difference. A page already at its end moves nowhere and reports
-   * `{ x: 0, y: 0 }` / `moved: false`, so a flow does not wait for content a
-   * no-op scroll will never reveal.
-   */
   async scroll(
     tabId: string,
-    options: {
-      target?: TargetInput;
-      deltaX?: number;
-      deltaY?: number;
-    } = {},
-  ): Promise<{
-    ok: true;
-    scrolled?: { x: number; y: number };
-    moved?: boolean;
-    warning?: string;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    /*
-     * Which element actually scrolls is not knowable from the call.
-     *
-     * `scrollTop` on the document is one answer; a nested container is another,
-     * and a wheel event over that container moves *it*, not the page. Reading a
-     * single guessed container therefore reported `moved: false` for scrolls
-     * that had in fact happened — scroll chaining can move a different element
-     * than the one the walk-up finds first, and a body-scrolled page never shows
-     * up in a walk that stops at `body`. So the snapshot covers the whole chain
-     * of scrollable ancestors under the point, plus the document scroller, and
-     * the report is whichever element actually moved the most.
-     */
-    const collectProbe = (px: number, py: number) => `
-      (() => {
-        const chain = [];
-        const seen = new Set();
-        let node = document.elementFromPoint(${JSON.stringify(px)}, ${JSON.stringify(py)});
-        while (node && node.nodeType === 1 && !seen.has(node)) {
-          seen.add(node);
-          const style = getComputedStyle(node);
-          const scrollsY = /^(auto|scroll|overlay)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight;
-          const scrollsX = /^(auto|scroll|overlay)$/.test(style.overflowX) && node.scrollWidth > node.clientWidth;
-          if (scrollsY || scrollsX) chain.push(node);
-          node = node.parentElement;
-        }
-        const root = document.scrollingElement || document.documentElement;
-        if (!chain.includes(root)) chain.push(root);
-        if (document.body && !chain.includes(document.body)) {
-          const bodyStyle = getComputedStyle(document.body);
-          if (/^(auto|scroll|overlay)$/.test(bodyStyle.overflowY) && document.body.scrollHeight > document.body.clientHeight) {
-            chain.push(document.body);
-          }
-        }
-        window.__ensembleScrollProbe = {
-          els: chain,
-          read: () => window.__ensembleScrollProbe.els.map((el) => ({ x: el.scrollLeft, y: el.scrollTop })),
-        };
-        /*
-         * 同一支探针还装一个「本次滚轮是否已送达」的信号。
-         *
-         * 滚轮不是同步生效的：Chromium 把它排到下一个合成帧。页面被遮挡时
-         * （后台标签页、被别的窗口盖住的窗口）合成帧被压到约 1fps，实测从
-         * 派发到页面自己的 wheel 监听器触发隔了 3 秒，而调用两秒就返回了。
-         * 读回位置只看到「还没动」，于是把一次真实的滚动报成 moved: false；
-         * 下一次调用的基准又赶上这一轮迟到的滚动，把上一次的位移算进自己
-         * 头上（实测 880 = 1080 − 200）。
-         *
-         * 位置读数本身无法区分「没滚动」和「事件还没到」，所以这里先挂一个
-         * 一次性捕获监听：收到本轮 wheel 就 resolve true，超时 resolve
-         * false。等的是「输入到达」这个事实，不是猜一个时长。
-         *
-         * 装在这里而不是单开一条命令：它必须早于滚轮派发，而这条命令本来
-         * 就在派发之前、且是同一个执行上下文。
-         */
-        window.__ensembleWheelProbe?.cancel?.();
-        const delivery = {};
-        delivery.promise = new Promise((resolve) => {
-          let done = false;
-          let timer;
-          const finish = (arrived) => {
-            if (done) return;
-            done = true;
-            window.removeEventListener('wheel', onWheel, true);
-            clearTimeout(timer);
-            resolve(arrived);
-          };
-          const onWheel = () => finish(true);
-          window.addEventListener('wheel', onWheel, { capture: true, passive: true });
-          timer = setTimeout(() => finish(false), ${WHEEL_DELIVERY_TIMEOUT_MS});
-          delivery.cancel = () => finish(false);
-        });
-        window.__ensembleWheelProbe = delivery;
-        return window.__ensembleScrollProbe.read();
-      })()
-    `;
-
-    let x: number;
-    let y: number;
-    let warning: string | undefined;
-    if (options.target) {
-      const scrollTarget = options.target;
-      const point = await this.withDialogHint(tab, () =>
-        tab.cdp.elementPoint(buildElementPointExpression(scrollTarget)),
-      );
-      if (!point.ok || point.x === undefined || point.y === undefined) {
-        throw new Error(`无法滚动 ${describeTarget(options.target)}：${point.reason ?? "unknown"}`);
-      }
-      x = point.x;
-      y = point.y;
-      warning = multiMatchWarning(scrollTarget, point.matchCount);
-    } else {
-      // The viewport's centre: a wheel at a corner can land on a scrollbar or
-      // outside the content area of a page that pads its body.
-      const size = await tab.cdp.evaluate<{ width: number; height: number }>(
-        `({ width: window.innerWidth, height: window.innerHeight })`,
-      );
-      x = Math.round(size.width / 2);
-      y = Math.round(size.height / 2);
-    }
-    const before = await tab.cdp.evaluate<Array<{ x: number; y: number }>>(
-      collectProbe(Math.round(x), Math.round(y)),
-    );
-    let interrupted: DialogInterruptedError | undefined;
-    try {
-      await this.withDialogHint(tab, () =>
-        tab.cdp.scrollAt(x, y, options.deltaX ?? 0, options.deltaY ?? 0),
-      );
-    } catch (error) {
-      // 滚轮触发的弹窗（悬停加载、滚动监听）一样会挂住派发：页面被挡住后
-      // 读不到滚动位置，返回体只剩弹窗本身。
-      if (error instanceof DialogInterruptedError) interrupted = error;
-      else throw error;
-    }
-    if (interrupted) {
-      return {
-        ok: true,
-        ...(warning ? { warning } : {}),
-        ...this.dialogOpenedFields(interrupted),
-      };
-    }
-    /*
-     * 等本轮滚轮真正送到页面，再读位移。
-     *
-     * 派发返回只代表事件进了 Chromium 的输入队列，页面的 wheel 监听器要到
-     * 下一个合成帧才跑；页面被节流时那一帧可能隔一秒以上（实测 1007ms 一帧，
-     * 派发到监听器 3068ms）。不在这里等，读回的位置永远是滚动前的，
-     * `moved` 就会把一次真实滚动报成 false——而且这颗迟到的滚动会落进下一次
-     * 调用的基准里，让下一次报出一个不属于自己的位移。
-     *
-     * 探针在派发前就装好了（见 collectProbe），所以这里只等结果，不再发命令。
-     * 超时不是失败：事件确实可能永远不来（页面在调用中途被销毁），那时位置
-     * 读回就是唯一证据，和旧行为一致。
-     */
-    await tab.cdp
-      .evaluate<boolean>(
-        `(window.__ensembleWheelProbe ? window.__ensembleWheelProbe.promise : Promise.resolve(false))`,
-        { awaitPromise: true, timeoutMs: WHEEL_DELIVERY_TIMEOUT_MS + 1_000 },
-      )
-      .catch(() => false);
-    const after = await this.waitForScrollToSettle(tab);
-    // Displacement per element on the chain; the report is the one that moved
-    // most. Reading a single fixed container is how a chained scroll (inner list
-    // already at its end, so the page itself moves) got reported as nothing.
-    let scrolled = { x: 0, y: 0 };
-    const span = Math.max(before.length, after.length);
-    for (let index = 0; index < span; index += 1) {
-      const was = before[index] ?? { x: 0, y: 0 };
-      const now = after[index] ?? { x: 0, y: 0 };
-      const dx = now.x - was.x;
-      const dy = now.y - was.y;
-      if (Math.abs(dx) + Math.abs(dy) > Math.abs(scrolled.x) + Math.abs(scrolled.y)) {
-        scrolled = { x: dx, y: dy };
-      }
-    }
-    return {
-      ok: true,
-      scrolled,
-      moved: scrolled.x !== 0 || scrolled.y !== 0,
-      ...(warning ? { warning } : {}),
-    };
+    options: { target?: TargetInput; deltaX?: number; deltaY?: number } = {},
+  ) {
+    return scrollImpl(this.pointerHost(), tabId, options);
   }
 
-  /**
-   * Reads the scroll probe repeatedly until the positions stop changing.
-   *
-   * A wheel event is queued against the compositor, not applied synchronously,
-   * and pages with `scroll-behavior: smooth` (or their own wheel handlers) scroll
-   * as an animation: a single read 80ms later measured the pre-scroll position,
-   * or a mid-animation one, and reported `moved: false` for a scroll that had in
-   * fact happened. Two identical reads in a row is the honest stop condition.
-   */
-  private async waitForScrollToSettle(tab: TabRecord): Promise<Array<{ x: number; y: number }>> {
-    const read = async (): Promise<Array<{ x: number; y: number }>> =>
-      tab.cdp.evaluate<Array<{ x: number; y: number }>>("window.__ensembleScrollProbe.read()");
-    const deadline = Date.now() + 1_200;
-    let previous = await read().catch(() => []);
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      const current = await read().catch(() => []);
-      const settled =
-        previous.length === current.length &&
-        previous.every((p, i) => p.x === current[i]?.x && p.y === current[i]?.y);
-      if (settled) return current;
-      previous = current;
-    }
-    return previous;
+  async pressKeys(tabId: string, keys: string) {
+    return pressKeysImpl(this.pointerHost(), tabId, keys);
   }
 
-  /**
-   * Presses a key combination.
-   *
-   * `keys` is written the way the shortcut reads: `"Control+a"`, `"Control+Shift+s"`,
-   * `"Meta+Enter"`. That spelling is what makes the call self-explanatory; the
-   * bit mask Chromium wants is derived from it here rather than asked of the
-   * caller, who would have to look up that Alt is 1 and Ctrl is 2.
-   */
-  async pressKeys(
-    tabId: string,
-    keys: string,
-  ): Promise<{
-    ok: true;
-    keys: string;
-    modifiers: number;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const parts = keys
-      .split("+")
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (parts.length === 0) throw new Error("按键组合不能为空");
-    const target = parts[parts.length - 1] as string;
-    const modifierNames = parts.slice(0, -1);
-    let modifiers = 0;
-    for (const name of modifierNames) {
-      const entry = MODIFIER_KEYS.find(
-        (item) => item.key.toLowerCase() === name.toLowerCase() ||
-          (name.toLowerCase() === "ctrl" && item.key === "Control") ||
-          (name.toLowerCase() === "cmd" && item.key === "Meta") ||
-          (name.toLowerCase() === "option" && item.key === "Alt"),
-      );
-      if (!entry) throw new Error(`不认识的修饰键：${name}`);
-      modifiers |= entry.mask;
-    }
-    // Enter/submit 落在一个会弹 confirm 的表单上是常见路径：按键派发与点击
-    // 同样会被弹窗挂住，同样靠事件信号打断。
-    const sendKey = async (key: string, code: string, keyCode: number) => {
-      try {
-        await this.withDialogHint(tab, () =>
-          tab.cdp.pressWithModifiers(key, code, keyCode, modifiers),
-        );
-      } catch (error) {
-        if (error instanceof DialogInterruptedError) return { interrupted: error };
-        throw error;
-      }
-      return {};
-    };
-    const keyEntry = KEY_TABLE[target] ?? KEY_TABLE[target.charAt(0).toUpperCase() + target.slice(1)];
-    if (!keyEntry) {
-      // A single character is a legitimate shortcut target ("Control+a"); it has
-      // no entry in the named-key table because its code is derived, not listed.
-      if (target.length === 1) {
-        const upper = target.toUpperCase();
-        const { interrupted } = await sendKey(target, `Key${upper}`, upper.charCodeAt(0));
-        return {
-          ok: true,
-          keys,
-          modifiers,
-          ...(interrupted ? this.dialogOpenedFields(interrupted) : {}),
-        };
-      }
-      throw new Error(`不支持的按键：${target}`);
-    }
-    const { interrupted } = await sendKey(keyEntry.key, keyEntry.code, keyEntry.keyCode);
-    return {
-      ok: true,
-      keys,
-      modifiers,
-      ...(interrupted ? this.dialogOpenedFields(interrupted) : {}),
-    };
+  async setFiles(tabId: string, target: TargetInput, paths: string[]) {
+    return setFilesImpl(this.pointerHost(), tabId, target, paths);
   }
 
-  /**
-   * Puts files into a file input.
-   *
-   * The element is resolved first so the caller learns *why* nothing happened:
-   * "that is not a file input", "it is disabled", "it accepts one file but you
-   * passed five" are all answers a bare command cannot give. Paths must be
-   * absolute and exist — the browser reads them, not the page.
-   *
-   * `multiple: false` with more than one path is refused rather than silently
-   * truncated: a form that received one of five files reports success, and the
-   * caller would go on to assert against a half-uploaded record.
-   */
-  async setFiles(
-    tabId: string,
-    target: TargetInput,
-    paths: string[],
-  ): Promise<{
-    ok: true;
-    count?: number;
-    multiple?: boolean;
-    selector?: string;
-    warning?: string;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    if (paths.length === 0) throw new Error("至少要给一个文件路径");
-    const probe = await this.withDialogHint(tab, () =>
-      tab.cdp.evaluate<{
-        ok: boolean;
-        reason?: string;
-        multiple?: boolean;
-        accept?: string;
-        selector?: string;
-        tag?: string;
-        matchCount?: number;
-      }>(buildFileInputExpression(target)),
-    );
-    if (!probe.ok) {
-      throw new Error(`无法上传到 ${describeTarget(target)}：${probe.reason ?? "unknown"}`);
-    }
-    if (probe.multiple !== true && paths.length > 1) {
-      throw new Error(
-        `这个文件框只能收一个文件（给了 ${paths.length} 个）：${describeTarget(target)}`,
-      );
-    }
-    // A selector is needed because `DOM.setFileInputFiles` takes a node, and the
-    // expression resolves one from CSS. The same page, milliseconds later: the
-    // probe above ran in the same document, so this cannot drift to another node.
-    const selector = probe.selector;
-    if (!selector) throw new Error(`无法定位文件框：${describeTarget(target)}`);
-    try {
-      await this.withDialogHint(tab, () => tab.cdp.setFiles(selector, paths));
-    } catch (error) {
-      // change 事件处理器弹窗：文件命令是否落盘无法确证（派发没有应答就
-      // 被打断了），所以不带 count，只把弹窗交给调用方。
-      if (error instanceof DialogInterruptedError) {
-        return {
-          ok: true,
-          ...(probe.selector ? { selector: probe.selector } : {}),
-          ...(multiMatchWarning(target, probe.matchCount)
-            ? { warning: multiMatchWarning(target, probe.matchCount) }
-            : {}),
-          ...this.dialogOpenedFields(error),
-        };
-      }
-      throw error;
-    }
-    const warning = multiMatchWarning(target, probe.matchCount);
-    return {
-      ok: true,
-      count: paths.length,
-      multiple: probe.multiple === true,
-      selector,
-      ...(warning ? { warning } : {}),
-    };
+  async drag(tabId: string, from: TargetInput, to: TargetInput) {
+    return dragImpl(this.pointerHost(), tabId, from, to);
   }
 
-  /**
-   * Drags one element onto another.
-   *
-   * Both ends resolve in one page call so they describe the same layout: a
-   * re-render between two round trips could move the target and the press would
-   * start from a stale coordinate.
-   *
-   * The dispatch sequence succeeding means nothing on its own, so the page is
-   * asked afterwards whether the drag actually arrived: capture-phase listeners
-   * record every `dragstart` / `dragover` / `drop` the page receives, with the
-   * drop's coordinates. `dropped: false`, or a drop whose coordinates are far
-   * from the release point, is reported as a warning instead of a bare ok —
-   * a drag the page never received must not read as success.
-   */
-  async drag(
-    tabId: string,
-    from: TargetInput,
-    to: TargetInput,
-  ): Promise<{
-    ok: true;
-    fromTag?: string;
-    toTag?: string;
-    fromText?: string;
-    toText?: string;
-    /** 页内是否真的收到了 drop。 */
-    dropped?: boolean;
-    /** 最后一个 drop 事件的坐标；没收到 drop 时缺省。 */
-    dropAt?: { x: number; y: number };
-    /** drop 坐标是否落在终点附近（80px 内）；坐标异常时为 false。 */
-    droppedAtTarget?: boolean;
-    /** 拖拽元素在父容器里的位置变了——排序类页面的成功信号。 */
-    reordered?: boolean;
-    warning?: string;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const points = await this.withDialogHint(tab, () =>
-      tab.cdp.evaluate<{
-        ok: boolean;
-        reason?: string;
-        from?: { x: number; y: number };
-        to?: { x: number; y: number };
-        fromTag?: string;
-        toTag?: string;
-        fromText?: string;
-        toText?: string;
-        fromIndex?: number;
-        fromMatchCount?: number;
-        toMatchCount?: number;
-      }>(buildDragPointsExpression(from, to)),
-    );
-    if (!points.ok || !points.from || !points.to) {
-      throw new Error(`无法拖拽：${points.reason ?? "unknown"}`);
-    }
-    // 先装探针再派发：capture 阶段的 document 监听能看见页面收到的每一个
-    // 拖拽事件，动作之后回读才有「页面到底收到了什么」的事实。
-    await tab.cdp.evaluate(buildDragProbeExpression());
-    let interrupted: DialogInterruptedError | undefined;
-    try {
-      await this.withDialogHint(tab, () => tab.cdp.dragFromTo(points.from!, points.to!));
-    } catch (error) {
-      if (error instanceof DialogInterruptedError) interrupted = error;
-      else throw error;
-    }
-    if (interrupted) {
-      return {
-        ok: true,
-        ...(points.fromTag ? { fromTag: points.fromTag } : {}),
-        ...(points.toTag ? { toTag: points.toTag } : {}),
-        ...this.dialogOpenedFields(interrupted),
-      };
-    }
-    let probe: {
-      ok: boolean;
-      started?: number;
-      over?: number;
-      last?: { x: number; y: number };
-      drops?: Array<{ x: number; y: number }>;
-    } | undefined;
-    try {
-      probe = await tab.cdp.evaluate(buildDragResultExpression());
-    } catch {
-      // 导航紧跟拖拽销毁了上下文；拖拽本身可能已发生，结果按探针缺失报告。
-    }
-    const lastDrop = probe?.drops?.at(-1);
-    const dropped = (probe?.drops?.length ?? 0) > 0;
-    const DROP_RADIUS = 80;
-    const droppedAtTarget =
-      dropped && lastDrop
-        ? Math.hypot(lastDrop.x - points.to.x, lastDrop.y - points.to.y) <= DROP_RADIUS
-        : false;
-    // 重排提示：拖拽前记录了起点元素在父容器里的位置，现在重跑定位再比一次。
-    let reordered: boolean | undefined;
-    if (typeof points.fromIndex === "number" && points.fromIndex >= 0) {
-      try {
-        const after = await tab.cdp.evaluate<{ ok: boolean; reordered?: boolean }>(
-          buildDragReorderExpression(from, points.fromIndex),
-        );
-        if (after.ok) reordered = after.reordered === true;
-      } catch {
-        // 元素没了或定位失败——没有提示好过报错，重排只是提示不是结论。
-      }
-    }
-    // 两端都可能多匹配：各自生成提醒，都有时拼成一条，保持返回值只有 warning 一个附加字段。
-    const warnings = [
-      multiMatchWarning(from, points.fromMatchCount),
-      multiMatchWarning(to, points.toMatchCount),
-    ].filter((item): item is string => Boolean(item));
-    if (!probe) {
-      warnings.push("拖拽后无法读回页面状态（可能跳转了），无法确认 drop 是否送达");
-    } else if (!dropped) {
-      warnings.push(
-        probe.started
-          ? "页面收到了 dragstart 但没有 drop——松开可能没送达，或目标不接受放置"
-          : "页面没有收到任何拖拽事件——起点元素可能不可拖拽（缺 draggable）或没有拖拽处理",
-      );
-    } else if (!droppedAtTarget && lastDrop) {
-      warnings.push(
-        `drop 坐标 (${lastDrop.x}, ${lastDrop.y}) 不在终点 (${points.to.x}, ${points.to.y}) 附近，页面可能从别的位置取了坐标`,
-      );
-    }
-    return {
-      ok: true,
-      ...(points.fromTag ? { fromTag: points.fromTag } : {}),
-      ...(points.toTag ? { toTag: points.toTag } : {}),
-      ...(points.fromText ? { fromText: points.fromText } : {}),
-      ...(points.toText ? { toText: points.toText } : {}),
-      ...(probe ? { dropped, ...(lastDrop ? { dropAt: lastDrop } : {}), droppedAtTarget } : {}),
-      ...(reordered !== undefined ? { reordered } : {}),
-      ...(warnings.length ? { warning: warnings.join("；") } : {}),
-    };
+  async setChecked(tabId: string, target: TargetInput, desired: boolean) {
+    return setCheckedImpl(this.pointerHost(), tabId, target, desired);
   }
 
-  /**
-   * Sets a checkbox or radio to a chosen state.
-   *
-   * Idempotent by design: the state is read in the page and the box is clicked
-   * only on a mismatch. A caller that says `check` twice must not end up with an
-   * unchecked box, which is exactly what blind clicking produces.
-   *
-   * `changed: false` with `checked` matching the request is the "it was already
-   * like that" answer; `stuckAt` means the click did not move it (a disabled
-   * wrapper, a handler calling `preventDefault`) and the caller should stop rather
-   * than retry.
-   */
-  async setChecked(
-    tabId: string,
-    target: TargetInput,
-    desired: boolean,
-  ): Promise<{
-    ok: true;
-    checked?: boolean;
-    changed?: boolean;
-    selector?: string;
-    stuckAt?: boolean;
-    warning?: string;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const effective = await this.resolveActionTarget(tab, target);
-    let result: {
-      ok: boolean;
-      reason?: string;
-      checked?: boolean;
-      changed?: boolean;
-      selector?: string;
-      tag?: string;
-      type?: string;
-      stuckAt?: boolean;
-      matchCount?: number;
-    };
-    try {
-      result = await this.withDialogHint(tab, () =>
-        tab.cdp.evaluate<{
-          ok: boolean;
-          reason?: string;
-          checked?: boolean;
-          changed?: boolean;
-          selector?: string;
-          tag?: string;
-          type?: string;
-          stuckAt?: boolean;
-          matchCount?: number;
-        }>(buildCheckExpression(effective, desired)),
-      );
-    } catch (error) {
-      // 勾选动作在页内点击，change 处理器可能弹窗：表达式等不到返回就被
-      // 打断，状态读不出来，返回体只剩弹窗。
-      if (error instanceof DialogInterruptedError) {
-        return { ok: true, ...this.dialogOpenedFields(error) };
-      }
-      throw error;
-    }
-    if (!result.ok) {
-      throw new Error(`无法设置 ${describeTarget(effective)}：${result.reason ?? "unknown"}`);
-    }
-    const warning = multiMatchWarning(effective, result.matchCount);
-    return {
-      ok: true,
-      checked: result.checked === true,
-      changed: result.changed === true,
-      ...(result.selector ? { selector: result.selector } : {}),
-      ...(result.stuckAt !== undefined ? { stuckAt: result.stuckAt } : {}),
-      ...(warning ? { warning } : {}),
-    };
-  }
-
-  /**
-   * Everything about one element that a caller can act on.
-   *
-   * The alternative was for callers to write DOM code through
-   * `evaluate_browser_page`, which is the part that goes stale the first time the
-   * page's markup changes. This answers "what is this element, is it enabled,
-   * what is in it, what does its aria say" in one call.
-   */
   async elementInfo(tabId: string, target: TargetInput): Promise<unknown> {
-    const tab = this.requireTab(tabId);
-    const effective = await this.resolveActionTarget(tab, target);
-    const info = await this.withDialogHint(tab, () =>
-      tab.cdp.evaluate<{ ok: boolean; reason?: string }>(buildElementInfoExpression(effective)),
-    );
-    if (!info.ok) {
-      throw new Error(`找不到 ${describeTarget(effective)}：${info.reason ?? "unknown"}`);
-    }
-    return info;
+    return elementInfoImpl(this.inspectHost(), tabId, target);
   }
 
-  /**
-   * Reads attributes, or the element's text/value when no name is given.
-   *
-   * Attribute reads are the polling question ("did this become aria-disabled"),
-   * so this answers just that rather than the full element picture. A missing
-   * attribute comes back as `null`, which is different from the element not
-   * existing — the latter throws.
-   */
-  async attributes(
-    tabId: string,
-    target: TargetInput,
-    names?: string[],
-  ): Promise<unknown> {
-    const tab = this.requireTab(tabId);
-    const result = await this.withDialogHint(tab, () =>
-      tab.cdp.evaluate<{ ok: boolean; reason?: string }>(buildAttributeExpression(target, names)),
-    );
-    if (!result.ok) {
-      throw new Error(`找不到 ${describeTarget(target)}：${result.reason ?? "unknown"}`);
-    }
-    return result;
+  async attributes(tabId: string, target: TargetInput, names?: string[]): Promise<unknown> {
+    return attributesImpl(this.inspectHost(), tabId, target, names);
   }
 
   /**
@@ -5807,358 +4956,54 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    * `pageBlocked` 区分两种状态：真实弹窗（alert/confirm，页面阻塞）与被
    * beforeunload 拦下的导航（页面活着，缺一个去留决定）。
    */
-  dialogStatus(tabId: string): {
-    dialog:
-      | {
-          type: string;
-          message: string;
-          defaultPrompt?: string;
-          url?: string;
-          msOpen: number;
-          pageBlocked: boolean;
-          hint?: string;
-        }
-      | null;
-  } {
-    const tab = this.findTab(tabId);
-    if (!tab?.dialog) return { dialog: null };
-    const blocked = tab.dialog.blocksPage !== false;
+  private dialogsHost(): PageDialogsHost<TabRecord> {
     return {
-      dialog: {
-        type: tab.dialog.type,
-        message: tab.dialog.message,
-        ...(tab.dialog.defaultPrompt ? { defaultPrompt: tab.dialog.defaultPrompt } : {}),
-        ...(tab.dialog.url ? { url: tab.dialog.url } : {}),
-        msOpen: Date.now() - tab.dialog.openedAt,
-        pageBlocked: blocked,
-        ...(blocked ? { hint: DIALOG_BLOCKING_HINT } : { hint: BEFOREUNLOAD_HINT }),
-      },
+      dialogAutoDismissMs: this.options.dialogAutoDismissMs,
+      findTab: (id) => this.findTab(id),
+      requireTab: (id) => this.requireTab(id),
+      whenReady: (tab, targetUrl) => this.whenReady(tab, targetUrl),
+      syncSessionHold: (tab) => this.syncSessionHold(tab),
+      emitState: () => this.emitState(),
     };
   }
 
-  /**
-   * Answers the page's JavaScript dialog.
-   *
-   * `accept: false` dismisses (the browser's "取消"); `true` confirms. For a
-   * prompt, `promptText` is what gets typed into it — omitted means the field's
-   * default value, which is what pressing OK without editing does.
-   *
-   * **Why this exists at all**, measured on Electron 45.2.1: while a dialog is
-   * open the page is blocked, and the `Input.dispatchMouseEvent` that opened it
-   * never replies. A click tool therefore reports a 30-second timeout on a page
-   * that is merely waiting for an answer, and every later read fails the same
-   * way. Answering the dialog is the only thing that unblocks it.
-   *
-   * Answers even when no event was seen — a dialog can open while the session was
-   * released, and Chromium's own `Page.handleJavaScriptDialog` works regardless.
-   * In that case the record is cleared from this side and the answer is reported
-   * as `handled: true`; the page's own behaviour is the evidence either way.
-   *
-   * **Never reports success it did not have.** The command shares one session
-   * queue with the input dispatch the dialog is holding, so it can queue behind
-   * that straggler and time out. When it does, the dialog is still up and saying
-   * otherwise would send the caller to retry a page that is still blocked — the
-   * record is left in place and the failure is reported.
-   */
+  dialogStatus(tabId: string) {
+    return dialogStatusImpl(this.dialogsHost(), tabId);
+  }
+
   async handleDialog(
     tabId: string,
     options: { accept: boolean; promptText?: string },
   ): Promise<{ ok: true; handled: boolean; type?: string; note?: string }> {
-    const tab = this.requireTab(tabId);
-    const open = tab.dialog;
-    const type = open?.type;
-    /*
-     * 合成的 beforeunload 记录：页面没有被阻塞，也没有 CDP 弹窗可应答。
-     *
-     * Electron 用 will-prevent-unload 事件取代了原生 beforeunload 弹窗（实测
-     * 不发 javascriptDialogOpening），拦截在事件派发返回那一刻已经完成——
-     * 「留下」是既成事实。要离开，只能带着放行标记把被拦的导航重发一遍：
-     * 重发会再次触发 will-prevent-unload，recordUnloadBlock 同步消费标记并
-     * preventDefault，导航于是真的走。
-     */
-    if (open && open.blocksPage === false) {
-      const target = open.blockedTarget;
-      this.clearDialog(tab);
-      if (!options.accept) {
-        return { ok: true, handled: true, type: "beforeunload" };
-      }
-      if (!target) {
-        return {
-          ok: true,
-          handled: false,
-          type: "beforeunload",
-          note: "这次拦截拿不到要去的地址（不是本工具发起的导航），无法替页面重发；页面保持在原地。",
-        };
-      }
-      tab.unloadAnswer = "leave";
-      await tab.view.webContents.loadURL(target).catch(() => {
-        // 重发失败就收回标记，别让它拦住下一次无关的拦截。
-        delete tab.unloadAnswer;
-      });
-      // 与 navigate 同一条「等加载完成」的路：应答成功时页面已经在新地址，
-      // 调用方的下一条命令不必自己猜导航有没有走完。
-      await this.whenReady(tab, target);
-      return { ok: true, handled: true, type: "beforeunload" };
-    }
-    try {
-      await tab.cdp.handleDialog(options.accept, options.promptText);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      // "No dialog is showing" is a fact, not a failure: the caller raced a page
-      // that closed its own dialog, or the record is stale. Reporting an error
-      // would make an idempotent answer look broken.
-      if (/no dialog is showing|No dialog/i.test(message)) {
-        this.clearDialog(tab);
-        return { ok: true, handled: false, ...(type ? { type } : {}) };
-      }
-      // Anything else — a timeout behind the stalled click, a dead session — means
-      // the dialog is still there. Keep the record so the next attempt can find it.
-      throw error;
-    }
-    this.clearDialog(tab);
-    // The page resumes on the next task; reporting success before that would let
-    // a caller's very next command race the unblock.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    return { ok: true, handled: true, ...(type ? { type } : {}) };
+    return handleDialogImpl(this.dialogsHost(), tabId, options);
   }
 
-  /**
-   * Subscribes a page's dialog events into its own record.
-   *
-   * The subscription is on the executor (per page) rather than on the CDP
-   * session, because the session is released on idle and reopened later — a
-   * listener that died with it would miss the dialog that made a page look
-   * frozen. `Page.enable` is restored by the guest manager on every session open,
-   * so the events keep arriving across those reopens.
-   */
   private trackDialogs(tab: TabRecord): void {
-    tab.dialogListener?.();
-    tab.dialogListener = tab.cdp.onEvent((method, params) => {
-      if (method === "Page.javascriptDialogOpening") {
-        const type = String(params["type"] ?? "");
-        const known = type === "alert" || type === "confirm" || type === "prompt" || type === "beforeunload";
-        this.clearDialog(tab);
-        tab.dialog = {
-          type: known ? type : "alert",
-          message: String(params["message"] ?? ""),
-          ...(typeof params["defaultPrompt"] === "string" && params["defaultPrompt"]
-            ? { defaultPrompt: params["defaultPrompt"] }
-            : {}),
-          ...(typeof params["url"] === "string" && params["url"] ? { url: params["url"] } : {}),
-          openedAt: Date.now(),
-        };
-        /*
-         * A real modal blocks everything, so the waiters come home now: the input
-         * command that opened this dialog stops waiting for a reply it will never
-         * get, and a navigate that ran into it stops waiting for a load.
-         */
-        tab.dialogWait?.resolve();
-        /*
-         * A dialog nobody answers blocks the page for the rest of the session —
-         * no read, no click, no screenshot. The auto-dismiss is what makes that
-         * bounded: the caller that opened it usually answers within a step or
-         * two, and a person who walked away costs one dismissed confirm rather
-         * than a page that has to be closed.
-         *
-         * 这是唯一会自动应答弹窗的地方——工具超时、命令失败都只报错，不动
-         * 弹窗：应答方向只有无人照看时才可推断，谁在等结果就绝不能替他选。
-         */
-        const budget = this.options.dialogAutoDismissMs ?? DIALOG_AUTO_DISMISS_MS;
-        tab.dialog.autoDismiss = setTimeout(() => {
-          const open = tab.dialog;
-          if (!open) return;
-          delete open.autoDismiss;
-          if (open.blocksPage === false) {
-            // 合成的 beforeunload 记录没有人答：按「留下」收场。页面没有被
-            // 阻塞，本来就没有 CDP 弹窗可应答，什么都不发。
-            this.clearDialog(tab);
-            this.emitState();
-            return;
-          }
-          void tab.cdp.handleDialog(false).catch(() => undefined);
-          this.clearDialog(tab);
-          this.emitState();
-        }, budget);
-        tab.dialog.autoDismiss.unref?.();
-        // 弹窗挂起期间会话不许闲置分离：分离会把被抑制的弹窗交还给原生兜底。
-        this.syncSessionHold(tab);
-        this.emitState();
-        return;
-      }
-      if (method === "Page.javascriptDialogClosed") {
-        // Fires when the page's own code or the browser closes it — including the
-        // case where our auto-dismiss fired first. Clearing here keeps the record
-        // from outliving the dialog.
-        //
-        // 合成的 beforeunload 记录（blocksPage: false）不在这里清：Electron 把
-        // beforeunload 弹窗换成了 will-prevent-unload，Chromium 侧仍会对那次
-        // 被抑制的弹窗发 closed——实测它会在拦截记录登记后几毫秒内到达，把
-        // 还没被应答的记录冲掉。合成记录只由 handle_browser_dialog 与兜底
-        // 定时器清。
-        if (tab.dialog?.blocksPage === false) return;
-        this.clearDialog(tab);
-        this.emitState();
-      }
-    });
+    trackDialogsImpl(this.dialogsHost(), tab);
   }
 
-  /**
-   * Drops the dialog record and its timer, without answering anything.
-   *
-   * 清 beforeunload 记录时连同这次拦截的去向：去向只对这条记录的应答有意义，
-   * 记录没了还留着地址，下一次拦截就可能拿旧地址重发。
-   */
   private clearDialog(tab: TabRecord): void {
-    const dialog = tab.dialog;
-    if (!dialog) return;
-    if (dialog.autoDismiss) clearTimeout(dialog.autoDismiss);
-    delete tab.dialog;
-    if (dialog.type === "beforeunload") delete tab.pendingUnloadNav;
-    // 弹窗清掉后交还正常的闲置释放节奏；合成 beforeunload 记录本就不参与
-    // 钉住判定，这里统一交给谓词回答。
-    this.syncSessionHold(tab);
+    clearDialogImpl(this.dialogsHost(), tab);
   }
 
-  /**
-   * beforeunload 拦下一次导航：登记一条可应答的 beforeunload 记录。
-   *
-   * 实测（Electron 45.2.1）：页面装了 beforeunload 处理器后，导航触发拦截走
-   * 的是 `will-prevent-unload`，CDP 的 `javascriptDialogOpening` **不**发——
-   * Chromium 原生那条「离开/留下」弹窗被 Electron 换成了这个事件。事件派发
-   * 返回时去留已定：没人 preventDefault 就是「留下」，所以拦截完成后页面
-   * **没有被阻塞**，JS 照常回答命令。这条记录因此标记 blocksPage: false，
-   * 也不 resolve 输入命令的打断信号。
-   *
-   * 放行（accept=true）只能重发那次导航：重发会再次触发 will-prevent-unload，
-   * 本方法开头同步消费 {@link TabRecord.unloadAnswer} 标记并 preventDefault。
-   */
   private recordUnloadBlock(tab: TabRecord, event: Electron.Event): void {
-    if (tab.unloadAnswer === "leave") {
-      // 这是 handleDialog(accept: true) 重发的那次导航：同步放行。preventDefault
-      // 只在事件派发期间有效，异步调用（AI 应答时再调）不起作用。
-      delete tab.unloadAnswer;
-      event.preventDefault();
-      return;
-    }
-    const blockedTarget = tab.pendingUnloadNav;
-    this.clearDialog(tab);
-    tab.dialog = {
-      type: "beforeunload",
-      message: "页面要求确认后才允许离开当前地址。",
-      ...(blockedTarget ? { blockedTarget } : {}),
-      openedAt: Date.now(),
-      blocksPage: false,
-    };
-    // navigate 正在等加载完成：拦截已成事实，别让它再等满超时。
-    tab.unloadWait?.resolve();
-    this.emitState();
+    recordUnloadBlockImpl(this.dialogsHost(), tab, event);
   }
 
-  /**
-   * Names a dialog as the reason a page command stalled.
-   *
-   * Measured on 45.2.1: while a dialog is up, the `Input.dispatch*` that opened
-   * it never returns and neither does any `Runtime.evaluate`. Both therefore
-   * surface as `CDP <method> 没有响应` — a message that blames the command, sends
-   * the caller looking at selectors, and says nothing about the page waiting on a
-   * `confirm()`. Rewriting the error here is what turns a 30-second mystery into
-   * one instruction: read the dialog, answer it, retry.
-   *
-   * Only wraps commands that a dialog can block. `Page.handleJavaScriptDialog`
-   * itself is deliberately not wrapped — it is the way out.
-   */
   private async withDialogHint<T>(tab: TabRecord, run: () => Promise<T>): Promise<T> {
-    /*
-     * Refuse before sending, not after the ceiling.
-     *
-     * Checking up front is the difference between an error in milliseconds and a
-     * 30-second timeout followed by an error: while a dialog is up no command
-     * reaches the page at all, so sending one can only wait. The record is
-     * authoritative — it is filled from the browser's own event, and nothing
-     * clears it except answering the dialog. 合成的 beforeunload 记录
-     * （blocksPage: false）不挡命令，跳过前置检查。
-     */
-    if (tab.dialog && tab.dialog.blocksPage !== false) this.throwIfDialogOpen(tab);
-    /*
-     * Race the command against the dialog opening.
-     *
-     * The dispatch that opens a confirm never gets its reply, so waiting the
-     * command out means waiting out the 30-second ceiling. The opening event
-     * instead arrives within milliseconds of the dialog appearing: resolving on
-     * it interrupts the wait while the dialog is still fresh. The stalled CDP
-     * command keeps running underneath — its own deadline eventually settles it —
-     * and its rejection is swallowed, because the caller has already been
-     * answered with the dialog.
-     */
-    const wait = this.openDialogWait(tab);
-    const runPromise = run();
-    runPromise.catch(() => undefined);
-    try {
-      return await Promise.race([
-        runPromise,
-        wait.promise.then(() => {
-          throw new DialogInterruptedError({
-            type: tab.dialog?.type ?? "alert",
-            message: tab.dialog?.message ?? "",
-            ...(tab.dialog?.defaultPrompt ? { defaultPrompt: tab.dialog.defaultPrompt } : {}),
-            ...(tab.dialog?.url ? { url: tab.dialog.url } : {}),
-          });
-        }),
-      ]);
-    } catch (error) {
-      // The interrupt is the answer; everything else keeps the old rule: a
-      // failure with a dialog now open names the dialog instead of the command.
-      if (!(error instanceof DialogInterruptedError)) {
-        if (tab.dialog && tab.dialog.blocksPage !== false) {
-          this.throwIfDialogOpen(tab, error);
-        }
-      }
-      throw error;
-    } finally {
-      if (tab.dialogWait === wait) delete tab.dialogWait;
-    }
+    return withDialogHintImpl(tab, run);
   }
 
-  /**
-   * 打开（或复用）本页的「对话框已打开」一次性信号。
-   *
-   * 并发命令共享同一份：两个工具同时打向一个页面时，任何一个收到
-   * javascriptDialogOpening 都该把两个都放回来——那时两条命令都已经
-   * 发不出去了。
-   */
   private openDialogWait(tab: TabRecord): { promise: Promise<void>; resolve: () => void } {
-    if (!tab.dialogWait) {
-      let resolve!: () => void;
-      const promise = new Promise<void>((done) => {
-        resolve = done;
-      });
-      tab.dialogWait = { promise, resolve };
-    }
-    return tab.dialogWait;
+    return openDialogWaitImpl(tab);
   }
 
-  /**
-   * 动作被打断时的结构化返回片段。
-   *
-   * DialogInterruptedError 携带的 dialog 字段优先：读的是打断那一刻的快照，
-   * 不受之后记录变化影响（自动应答定时器可能在调用方读结果前清掉记录）。
-   */
   private dialogOpenedFields(error: DialogInterruptedError): DialogOpenedInfo {
-    return {
-      dialog: error.dialog,
-      hint: `动作已发出，页面用上面的弹窗接管了流程；这条命令提前中断，页面与弹窗保持原样。${DIALOG_BLOCKING_HINT}`,
-    };
+    return dialogOpenedFieldsImpl(error);
   }
 
-  /** The one message for "a dialog is in the way"; always throws. */
   private throwIfDialogOpen(tab: TabRecord, cause?: unknown): never {
-    const dialog = tab.dialog;
-    if (!dialog) throw cause instanceof Error ? cause : new Error(String(cause));
-    const message = dialog.message.replace(/\s+/g, " ").trim().slice(0, 120);
-    throw new Error(
-      `页面被一个 ${dialog.type} 弹窗挡住，这条命令没有做完：「${message}」。` +
-        `用 read_browser_dialog 看它，用 handle_browser_dialog 回答（accept: true 为确定），然后再重试。`,
-    );
+    return throwIfDialogOpenImpl(tab, cause);
   }
 
   /**
@@ -6170,104 +5015,22 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    * site ends up typing into the wrong element while the others work — which is
    * exactly what happened.
    */
+  private typingWaitHost(): PageTypingWaitHost<TabRecord> {
+    return {
+      hasGuests: Boolean(this.options.guests),
+      requireTab: (id) => this.requireTab(id),
+      resolveActionTarget: (tab, target) => this.resolveActionTarget(tab, target),
+      withDialogHint: (tab, run) => this.withDialogHint(tab, run),
+    };
+  }
+
   private async typeInto(
     tab: TabRecord,
     target: TargetInput,
     value: string,
     options: { clear?: boolean; submit?: boolean } = {},
   ): Promise<void> {
-    /*
-     * 写进去的内容要读回来确认，不能只凭命令返回成功。
-     *
-     * 实测：`Input.insertText` 偶发被页面丢掉——同一段序列里 `selectAll` 的
-     * 按键事件到达了页面（页面收到 keydown），随后那条 IME 提交却一个 input
-     * 事件都没产生，而我们此前照样回 ok。一次可见窗口的进出刚好落在提交与
-     * 播放之间时就会这样，从调用方看不出任何异常：流程继续往下跑，读到的却是
-     * 旧值。所以每轮都回读一次，值对不上就重来，重试几次仍不行就如实报错。
-     *
-     * 整段（含重试）必须在同一次「页面可见」窗口里完成：进出可见会重排版并
-     * 重置输入管线，上一步建立的焦点与选区到下一步就没了。
-     */
-    const run = () => this.verifiedTyping(tab, target, value, options);
-    if (this.options.guests && tab.cdp.runInputSequence) {
-      await tab.cdp.runInputSequence(run);
-      return;
-    }
-    await run();
-  }
-
-  /** 输入、回读、必要时重试；提交只在文本确实到位后才按回车。 */
-  private async verifiedTyping(
-    tab: TabRecord,
-    target: TargetInput,
-    value: string,
-    options: { clear?: boolean; submit?: boolean },
-  ): Promise<void> {
-    const reading = async (): Promise<string | undefined> => {
-      const read = await tab.cdp
-        .evaluate<{ ok: boolean; value?: string }>(buildInputValueExpression(target))
-        .catch(() => undefined);
-      return read?.ok ? (read.value ?? "") : undefined;
-    };
-    const clear = options.clear !== false;
-    // 先读旧值：判定「文字有没有真的进去」只能和它比，不能和预期值比——
-    // 页面自己会格式化输入（电话分隔符、金额补齐、maxlength 截断），
-    // 那些是正常行为，按「不等于预期」判失败会把它们一起打掉。
-    const previous = (await reading()) ?? "";
-    const expected = clear ? value : previous + value;
-    const attempts = 3;
-    let byKey = false;
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      // 第一次用 IME 提交；回读发现它被丢弃，之后改走键盘管线（`char` 事件）。
-      if (attempt === 2) byKey = Boolean(tab.cdp.insertTextByKey);
-      // 重试前重新聚焦：丢掉的提交不会留下焦点，直接重发也落不到字段上。
-      if (attempt > 1) {
-        await tab.cdp.evaluate(buildFocusExpression(target)).catch(() => undefined);
-      }
-      await this.runTypingSteps(tab, target, value, { clear, byKey });
-      const after = await reading();
-      // 读不到值（非输入框）就没法验证，按旧行为放行。
-      if (after === undefined) break;
-      // 与预期完全一致，或虽然不是预期值但确实变了（页面改写过）都算成功；
-      // 只有「和写入前一模一样」才说明这次输入没被接收。
-      if (after === expected || after !== previous) break;
-      if (attempt === attempts) {
-        // 不回显值本身：这里可能是一个密码框，报错信息会进日志。
-        throw new Error(
-          `输入 ${attempts} 次后页面里的值没有变化（${describeTarget(target)}）` +
-            `——页面没有接收这次输入`,
-        );
-      }
-    }
-    if (options.submit) {
-      await this.withDialogHint(tab, () => tab.cdp.pressNamedKey("Enter"));
-    }
-  }
-
-  /** 一次输入序列的三步骤：指针开场、清空、写入。 */
-  private async runTypingSteps(
-    tab: TabRecord,
-    target: TargetInput,
-    value: string,
-    options: { clear?: boolean; byKey?: boolean },
-  ): Promise<void> {
-    if (tab.cdp.requiresPointerBeforeTyping) {
-      const point = await tab.cdp
-        .elementPoint(buildElementPointExpression(target))
-        .catch(() => undefined);
-      if (point?.ok && point.x !== undefined && point.y !== undefined) {
-        await tab.cdp.clickAt(point.x, point.y).catch(() => undefined);
-      }
-    }
-    if (options.clear !== false) await tab.cdp.selectAll().catch(() => undefined);
-    // 输入与回车提交都可能触发页面的弹窗（input 处理器 alert、表单 confirm）：
-    // 挂住的派发靠事件信号打断，DialogInterruptedError 向上交给动作方法换
-    // 结构化返回。selectAll 的静默兜底不能吞掉它，所以这两个不套 catch。
-    if (options.byKey && tab.cdp.insertTextByKey) {
-      await this.withDialogHint(tab, () => tab.cdp.insertTextByKey!(value));
-      return;
-    }
-    await this.withDialogHint(tab, () => tab.cdp.insertText(value));
+    return typeIntoImpl(this.typingWaitHost(), tab, target, value, options);
   }
 
   async type(
@@ -6275,67 +5038,10 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     target: TargetInput,
     text: string,
     options: { submit?: boolean; clear?: boolean } = {},
-  ): Promise<{
-    ok: true;
-    secret?: true;
-    selector?: string;
-    warning?: string;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const effective = await this.resolveActionTarget(tab, target);
-    const focus = await tab.cdp.evaluate<{
-      ok: boolean;
-      reason?: string;
-      tag?: string;
-      inputType?: string;
-      selector?: string;
-      matchCount?: number;
-    }>(buildFocusExpression(effective));
-    if (!focus.ok)
-      throw new Error(`无法输入到 ${describeTarget(effective)}：${focus.reason ?? "unknown"}`);
-    // 逐字打字对 select 完全无效：字符不会落进任何 option，返回 ok 只会让
-    // 调用方以为填上了。在这里直接拒绝，并指向能真正设值的工具。
-    if (focus.tag === "select") {
-      throw new Error(
-        `「${describeTarget(effective)}」是 select 下拉框，type_browser_text 无法对它逐字输入。` +
-          `请改用 fill_browser_form，按 option 的文字或值精确选择`,
-      );
-    }
-    try {
-      await this.typeInto(tab, effective, text, options);
-    } catch (error) {
-      if (error instanceof DialogInterruptedError) {
-        return {
-          ok: true,
-          ...(focus.selector ? { selector: focus.selector } : {}),
-          ...this.dialogOpenedFields(error),
-        };
-      }
-      throw error;
-    }
-    // Reported so the MCP layer can keep the value out of its audit log; a
-    // password field can be a brand-new credential (creating a tenant), so it
-    // cannot always go through `fill_browser_login`.
-    const warning = multiMatchWarning(effective, focus.matchCount);
-    return {
-      ok: true,
-      ...(focus.selector ? { selector: focus.selector } : {}),
-      ...(focus.inputType === "password" ? { secret: true as const } : {}),
-      ...(warning ? { warning } : {}),
-    };
+  ) {
+    return typeImpl(this.typingWaitHost(), tabId, target, text, options);
   }
 
-  /**
-   * Waits for a page condition, polling inside the tab.
-   *
-   * A navigation destroys the execution context the polling loop lives in, so a
-   * failure of that kind is retried with the time that is left: by then the new
-   * document may already satisfy the condition. Without the retry, "click 登录,
-   * then wait for the console" always reports a destroyed context instead of the
-   * page it was waiting for.
-   */
   async wait(
     tabId: string,
     input: {
@@ -6343,129 +5049,13 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       target?: TargetInput;
       text?: string;
       timeoutMs: number;
-      /** For `network-idle`: how long the page must stay quiet. Default 500ms. */
       quietMs?: number;
-      /** For `response`: exact status to require on the matching request. */
       status?: number;
     },
   ): Promise<WaitResult> {
-    const tab = this.requireTab(tabId);
-    // 句柄解析一次进轮询：页内轮询吃的是解析后的普通定位，不必每轮重新解析
-    // （与动作工具同粒度）。解析失败（句柄失效/找不到）照常抛出，而不是被当成
-    // 「条件未满足」磨到超时。
-    const target =
-      input.target === undefined ? undefined : await this.resolveActionTarget(tab, input.target);
-    const started = Date.now();
-    const deadline = started + input.timeoutMs;
-    let last: WaitResult | undefined;
-    while (Date.now() < deadline) {
-      const remaining = Math.max(200, deadline - Date.now());
-      /*
-       * Idle and response are measured inside the page against its own
-       * collector, so they need the collector to be there. Installing on demand
-       * keeps `wait` working on a page opened before this feature existed, and
-       * the install is idempotent on every later call.
-       */
-      if (input.condition === "network-idle" || input.condition === "response") {
-        await tab.cdp.evaluate(PAGE_ACTIVITY_SCRIPT).catch(() => undefined);
-      }
-      const expression =
-        input.condition === "network-idle"
-          ? buildNetworkIdleExpression({
-              timeoutMs: remaining,
-              ...(input.quietMs === undefined ? {} : { quietMs: input.quietMs }),
-            })
-          : input.condition === "response"
-            ? buildWaitResponseExpression({
-                expect: input.text ?? "",
-                ...(input.status === undefined ? {} : { status: input.status }),
-                timeoutMs: remaining,
-              })
-            : buildWaitExpression({ ...input, target, timeoutMs: remaining });
-      try {
-        const result = await Promise.race([
-          /*
-           * The command's own ceiling is raised to the poll's deadline, not left
-           * at the default 30 seconds. The page-side loop already stops at
-           * `remaining`, so the only thing a lower transport ceiling does is
-           * pre-empt it — and the caller then gets `CDP Runtime.evaluate 没有响应
-           * （超过 30000ms）` from a wait that was given ten minutes to run.
-           */
-          tab.cdp.evaluate<WaitResult>(expression, {
-            awaitPromise: true,
-            timeoutMs: remaining + 2_000,
-          }),
-          new Promise<WaitResult>((resolve) =>
-            setTimeout(
-              () =>
-                resolve({
-                  ok: false,
-                  waitedMs: remaining,
-                  timedOut: true,
-                  /*
-                   * `bridge-timeout`, not `evaluate-timeout`.
-                   *
-                   * This timer is the *transport's* deadline: it fires when the
-                   * page has not answered the poll loop at all. The page's own
-                   * loop has its own deadline and reports a concrete reason
-                   * (`url-mismatch`, `text-absent`), so the two outcomes are
-                   * different facts and used to arrive under one name. A guest
-                   * that is backgrounded has its timers throttled to roughly a
-                   * second, which is enough to make this side win regularly —
-                   * reporting that as "the condition was not met" was actively
-                   * misleading.
-                   */
-                  timedOutAt: "bridge" as const,
-                  reason: "bridge-timeout",
-                }),
-              remaining + 400,
-            ),
-          ),
-        ]);
-        // A bridge timeout is retried with whatever time is left: the page may
-        // simply have been slow to answer once, and a navigation may have
-        // replaced its execution context in the meantime. The "reason" that
-        // comes back from a successful retry is the page's own.
-        if (result.ok || !result.timedOut || result.reason !== "bridge-timeout") return result;
-        last = result;
-      } catch (error) {
-        // Context destroyed by a navigation, or the tab went away mid-poll.
-        last = {
-          ok: false,
-          waitedMs: Date.now() - started,
-          timedOut: true,
-          timedOutAt: "bridge",
-          reason: String((error as Error)?.message ?? error).slice(0, 200),
-        };
-      }
-    }
-    return (
-      last ?? {
-        ok: false,
-        waitedMs: Date.now() - started,
-        timedOut: true,
-        timedOutAt: "page",
-        reason: "timeout",
-      }
-    );
+    return waitImpl(this.typingWaitHost(), tabId, input);
   }
 
-  /**
-   * Fills several fields in one call.
-   *
-   * The point is not saving keystrokes but round trips: each field used to be
-   * its own MCP request, and a slow backend meant the caller had to poll between
-   * them anyway. One call also keeps the page from being left half-filled when a
-   * single request times out.
-   *
-   * A field that cannot be filled lands in `failed` with the reason instead of
-   * stopping the run: the remaining fields keep their round trips, and the
-   * caller sees exactly which control was left untouched. Two guards keep a
-   * value from ever landing in the wrong control: a `<select>` goes through the
-   * option matcher (an unmatched option fails its field rather than being typed
-   * into a neighbour), and two differently-named fields resolving to the same
-   * control refuse the second write.
-   */
   async fillForm(
     tabId: string,
     fields: Array<{
@@ -6474,99 +5064,8 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       submit?: boolean;
       clear?: boolean;
     }>,
-  ): Promise<{
-    ok: true;
-    filled: Array<{ field: string; selector?: string; secret?: true; warning?: string }>;
-    failed: Array<{ field: string; reason: string }>;
-    dialog?: DialogOpenedInfo["dialog"];
-    hint?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    const filled: Array<{ field: string; selector?: string; secret?: true; warning?: string }> = [];
-    const failed: Array<{ field: string; reason: string }> = [];
-    const claimed = new Map<string, { field: string; target: string }>();
-    for (const field of fields) {
-      const name = describeTarget(field.target);
-      const focus = await tab.cdp.evaluate<{
-        ok: boolean;
-        reason?: string;
-        tag?: string;
-        inputType?: string;
-        selector?: string;
-        matchCount?: number;
-      }>(buildFocusExpression(field.target));
-      if (!focus.ok) {
-        failed.push({
-          field: name,
-          reason: `无法定位可输入控件：${focus.reason ?? "unknown"}`,
-        });
-        continue;
-      }
-      const selectorKey = focus.selector ?? "";
-      const prior = selectorKey ? claimed.get(selectorKey) : undefined;
-      if (prior && prior.target !== name) {
-        // 两个不同的定位解析到了同一个控件：其中一个认领错了。把值照写
-        // 就会把一个字段的内容灌进另一个字段，这里拒绝第二个写入。
-        failed.push({
-          field: name,
-          reason: `与字段「${prior.field}」解析到了同一个控件，为避免把值写进另一个字段，本字段未填写`,
-        });
-        continue;
-      }
-      if (selectorKey && !prior) claimed.set(selectorKey, { field: name, target: name });
-      if (focus.tag === "select") {
-        const picked = await tab.cdp.evaluate<{
-          ok: boolean;
-          reason?: string;
-          available?: string[];
-          value?: string;
-          text?: string;
-          selector?: string;
-          matchCount?: number;
-        }>(buildSelectExpression(field.target, field.value));
-        if (!picked.ok) {
-          const hint = picked.available?.length
-            ? `，可选：${picked.available.join(" / ")}`
-            : "";
-          failed.push({
-            field: name,
-            reason: `select 选项「${field.value}」不存在（${picked.reason ?? "unknown"}${hint}）`,
-          });
-          continue;
-        }
-        const warning = multiMatchWarning(field.target, picked.matchCount);
-        if (field.submit) await tab.cdp.pressNamedKey("Enter");
-        filled.push({
-          field: name,
-          ...(picked.selector ? { selector: picked.selector } : {}),
-          ...(warning ? { warning } : {}),
-        });
-        continue;
-      }
-      try {
-        await this.typeInto(tab, field.target, field.value, {
-          clear: field.clear !== false,
-          ...(field.submit ? { submit: true } : {}),
-        });
-      } catch (error) {
-        // 某个字段的输入触发了弹窗：已填好的字段如实上报，弹窗交给调用方
-        // 处理后再补剩下的——带着弹窗继续填只会越填越错。
-        if (error instanceof DialogInterruptedError) {
-          return { ok: true, filled, failed, ...this.dialogOpenedFields(error) };
-        }
-        throw error;
-      }
-      const warning = multiMatchWarning(field.target, focus.matchCount);
-      filled.push({
-        field: name,
-        ...(focus.selector ? { selector: focus.selector } : {}),
-        // The MCP layer masks every value whose field reported `secret`, so one
-        // password in the middle of a form must not leak the rest of the call.
-        ...(focus.inputType === "password" ? { secret: true as const } : {}),
-        ...(warning ? { warning } : {}),
-      });
-    }
-    return { ok: true, filled, failed };
+  ) {
+    return fillFormImpl(this.typingWaitHost(), tabId, fields);
   }
 
   /**
@@ -6666,103 +5165,46 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    * of truth and the session is (re)populated from it — see {@link syncSessionHold}
    * for the pin that stops the detach from happening in the first place.
    */
-  async addInitScript(tabId: string, source: string): Promise<{ scriptId: string }> {
-    const tab = this.requireTab(tabId);
-    const text = source.trim();
-    if (!text) throw new Error("script 不能为空");
-    const response = await tab.cdp.send<{ identifier: string }>(
-      "Page.addScriptToEvaluateOnNewDocument",
-      { source: text },
-    );
-    const scriptId = response?.identifier;
-    if (!scriptId) throw new Error("页面没有返回脚本 id");
-    if (!tab.initScripts) tab.initScripts = new Map();
-    tab.initScripts.set(scriptId, { source: text, createdAt: new Date().toISOString() });
-    this.syncSessionHold(tab);
-    return { scriptId };
+  private captureHost(): PageCaptureHost<TabRecord> {
+    return {
+      host: this.host,
+      shotDir: this.options.shotDir,
+      headless: this.options.headless,
+      defaultZoom: this.defaultZoom,
+      popouts: this.options.popouts,
+      guests: this.options.guests,
+      resolveLogin: this.options.resolveLogin,
+      createFlatCaptureError: () => new FlatCaptureError(),
+      findTab: (id) => this.findTab(id),
+      requireTab: (id) => this.requireTab(id),
+      findIdentityRoot: (id) => this.findIdentityRoot(id),
+      hostContentSize: () => this.hostContentSize(),
+      applyZoom: (tab, percent) => this.applyZoom(tab, percent),
+      syncSessionHold: (tab) => this.syncSessionHold(tab),
+      withDialogHint: (tab, run) => this.withDialogHint(tab, run),
+    };
   }
 
-  /**
-   * The scripts registered on one page.
-   *
-   * Ordered by registration, which is also the order they run in — the page sees
-   * them in the order they were added, and a caller that adds a wrapper and then
-   * a config value depends on that.
-   */
+  async addInitScript(tabId: string, source: string): Promise<{ scriptId: string }> {
+    return addInitScriptImpl(this.captureHost(), tabId, source);
+  }
+
   listInitScripts(
     tabId: string,
   ): Array<{ scriptId: string; createdAt: string; preview: string }> {
-    const tab = this.findTab(tabId);
-    if (!tab?.initScripts) return [];
-    return [...tab.initScripts.entries()].map(([scriptId, entry]) => ({
-      scriptId,
-      createdAt: entry.createdAt,
-      // Enough to recognise the script in a list, not enough to hide a long one
-      // behind an unreadable wall of text.
-      preview: entry.source.replace(/\s+/g, " ").slice(0, 120),
-    }));
+    return listInitScriptsImpl(this.captureHost(), tabId);
   }
 
-  /** Drops a registration; the next navigation stops running it. */
   async removeInitScript(tabId: string, scriptId: string): Promise<void> {
-    const tab = this.requireTab(tabId);
-    if (!tab.initScripts?.has(scriptId)) throw new Error(`没有这个脚本：${scriptId}`);
-    tab.initScripts.delete(scriptId);
-    // Best effort: the id belongs to the current session, and a session that was
-    // already released has forgotten it. The map is what a replay reads, so the
-    // script stays gone either way.
-    await tab.cdp
-      .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId })
-      .catch(() => undefined);
-    this.syncSessionHold(tab);
+    return removeInitScriptImpl(this.captureHost(), tabId, scriptId);
   }
 
-  /**
-   * Re-installs this tab's init scripts into a freshly opened CDP session.
-   *
-   * Called from the guest manager's session-open hook. Returns the number of
-   * scripts replayed so the caller can log a real value rather than a guess.
-   *
-   * The new session issues fresh identifiers, so the caller-visible ids from
-   * before the replay no longer refer to anything. The map is therefore rebuilt
-   * keyed by the new ids, keeping each script's original `createdAt` so a list
-   * read after a replay does not look like everything was just added.
-   */
   async replayInitScripts(tabId: string, cdp: CdpExecutor): Promise<number> {
-    const tab = this.findTab(tabId);
-    if (!tab?.initScripts?.size) return 0;
-    const previous = [...tab.initScripts.values()];
-    const rebuilt = new Map<string, { source: string; createdAt: string }>();
-    for (const entry of previous) {
-      try {
-        const response = await cdp.send<{ identifier: string }>(
-          "Page.addScriptToEvaluateOnNewDocument",
-          { source: entry.source },
-        );
-        if (response?.identifier) {
-          rebuilt.set(response.identifier, { source: entry.source, createdAt: entry.createdAt });
-        }
-      } catch {
-        // A session that cannot take the registration loses that script; the
-        // others still go in, and the caller sees the count.
-      }
-    }
-    tab.initScripts = rebuilt;
-    return rebuilt.size;
+    return replayInitScriptsImpl(this.captureHost(), tabId, cdp);
   }
 
-  /**
-   * Stops whatever the page is executing right now.
-   *
-   * `Runtime.terminateExecution` unwinds the running stack, which is the only
-   * thing that can rescue a caller whose script is in a busy loop. It is honest
-   * about its limit: a script parked on a Promise is not executing, so it
-   * resumes when the Promise settles. That is why the tool description offers it
-   * as a brake rather than a guarantee.
-   */
   async cancelScript(tabId: string): Promise<void> {
-    const tab = this.requireTab(tabId);
-    await tab.cdp.send("Runtime.terminateExecution", {});
+    return cancelScriptImpl(this.captureHost(), tabId);
   }
 
   async screenshot(
@@ -6775,611 +5217,49 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       target?: TargetInput;
     } = {},
   ): Promise<{ path: string; bytes: number; data?: string; mimeType?: string }> {
-    const tab = this.requireTab(tabId);
-    /*
-     * An element target becomes a clip rectangle in the page.
-     *
-     * Resolved before the capture path is chosen, so a target that is not there
-     * fails here with a reason — rather than producing a screenshot of the whole
-     * viewport that looks like the answer. The rectangle is intersected with the
-     * viewport because `clip` past the edge yields transparent pixels, not an
-     * error.
-     */
-    let clip: { x: number; y: number; width: number; height: number; scale?: number } | undefined;
-    let lockedBuffer: Buffer | undefined;
-    if (options.target) {
-      const spec = options.target;
-      const box = await this.withDialogHint(tab, () =>
-        tab.cdp.evaluate<{
-          clip: { x: number; y: number; width: number; height: number } | null;
-          devicePixelRatio: number;
-        }>(buildElementRectExpression(spec)),
-      );
-      // A null answer means the element is not on screen *or* not in the page;
-      // the two are told apart here so the message says which.
-      if (!box) throw new Error(`找不到要截取的元素：${describeTarget(spec)}`);
-      if (!box.clip) {
-        throw new Error(`元素不在可视区域内，无法截取：${describeTarget(spec)}`);
-      }
-      /*
-       * `scale` is the reciprocal of the pixel ratio the capture maps clip CSS
-       * pixels through, and it is not cosmetic: with `scale: 1` Chromium emits
-       * one image pixel per *device* pixel, so a 200×80 CSS box came back as
-       * 300×120 on a 1.5× display. The caller asked for the element's size, so
-       * that is what it gets.
-       *
-       * The ratio to divide by depends on the capture path, and `window
-       * .devicePixelRatio` alone answers for the wrong one: a page zoom (the
-       * fit-to-cell scale a fixed viewport installs, or a Ctrl +/- step) is
-       * baked into it, while the plain compositor capture keeps mapping clip
-       * pixels through the display ratio alone. Using the page's ratio raw made
-       * every zoomed capture come back sized `css / zoom` — bigger than the
-       * element at a fit scale below 1, with the overflow filled by whatever
-       * the compositor had past the layout viewport (page background, scrollbar,
-       * transparent pixels).
-       */
-      const zoom = this.zoomFactorOf(tab);
-      const displayRatio = zoom > 0 ? box.devicePixelRatio / zoom : box.devicePixelRatio;
-      // A zoomed page has a second problem the scale cannot paper over: the
-      // compositor surface only covers the widget-sized part of the layout
-      // viewport, so the region past it (where a bottom-of-page element sits at
-      // a fit scale below 1) reads back transparent, and the widget-sized frame
-      // plus the zoom factor disagree about how clip pixels map onto it. Such a
-      // capture takes the layout-lock path, which pins the layout, measures the
-      // element there and captures before the pin is lifted — the whole capture
-      // has to live inside the pin. A page at 100% has one geometry and one
-      // ratio; the plain path answers it correctly. A page already wearing a
-      // device keeps its emulation untouched and needs no lock (the override
-      // already owns the layout, and rasterises for it).
-      const needsEmulationLock = Math.abs(zoom - 1) > 0.001 && !tab.device;
-      if (!needsEmulationLock) {
-        clip = {
-          ...box.clip,
-          scale: 1 / (displayRatio > 0 ? displayRatio : 1),
-        };
-      } else {
-        lockedBuffer = await this.captureClipUnderLayoutLock(tab, spec, options);
-      }
-    }
-    const raw = lockedBuffer ?? (await (async () => {
-      // A page the user switched away from, or one in a minimised window, has no
-      // compositor frames: the CDP path would stall until its timeout, while the
-      // renderer still paints into an offscreen surface (measured: 41ms and a full
-      // image against a 5s timeout). Decide before priming — priming captures the
-      // *host*, which is exactly the thing that never answers in that state.
-      //
-      // A clip makes this moot: the executor forces the compositor path for a
-      // clipped capture, because the renderer path cannot take a rectangle.
-      //
-      // A headless run cannot trust either capture path for a whole-viewport
-      // shot: its window sits at opacity 0, and a page that paints no root
-      // background keeps alpha 0 over every region nothing drew into — the
-      // compositor answers with such a frame and the renderer copies the same
-      // one, so both come back as a mostly-transparent PNG with only the
-      // scrollbar drawn (measured, stable per page, not a timing fluke). The
-      // layout lock is what breaks it: pinning the metrics forces the renderer
-      // to lay out and rasterise the whole viewport for this capture, which is
-      // a clipped capture of the viewport with the pin held around it.
-      if (!clip && this.options.headless === true) {
-        const size = await tab.cdp
-          .evaluate<{ w: number; h: number; dpr: number }>(
-            "(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1 }))()",
-          )
-          .catch(() => undefined);
-        if (size && size.w > 0 && size.h > 0) {
-          const contents = tab.view.webContents;
-          const zoomed = Math.abs(this.zoomFactorOf(tab) - 1) > 0.001;
-          let pinned = false;
-          try {
-            await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
-              width: size.w,
-              height: size.h,
-              deviceScaleFactor: size.dpr,
-              mobile: false,
-            });
-            pinned = true;
-            if (!contents.isDestroyed() && zoomed) {
-              contents.setZoomFactor(1);
-            }
-            return await tab.cdp.screenshot({
-              format: options.format,
-              quality: options.quality,
-              ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-              clip: {
-                x: 0,
-                y: 0,
-                width: size.w,
-                height: size.h,
-                scale: 1 / (size.dpr > 0 ? size.dpr : 1),
-              },
-            });
-          } catch {
-            // Pin failed or the capture under it did: fall through to the
-            // plain paths below rather than reporting a missed screenshot as a
-            // locked-path error.
-          } finally {
-            if (pinned) {
-              await tab.cdp
-                .send("Emulation.clearDeviceMetricsOverride")
-                .catch(() => undefined);
-              if (!contents.isDestroyed() && zoomed) {
-                try {
-                  // Authority over a snapshot: what the page's factor should
-                  // be answers for layout events that moved it mid-capture.
-                  this.applyZoom(tab, tab.zoomOverride ?? this.defaultZoom);
-                } catch {
-                  // A dying page has nothing to restore.
-                }
-              }
-            }
-          }
-        }
-      }
-      // A page the user switched away from, or one in a minimised window, has no
-      // compositor frames: the CDP path would stall until its timeout, while the
-      // renderer still paints into an offscreen surface (measured: 41ms and a full
-      // image against a 5s timeout). Decide before priming — priming captures the
-      // *host*, which is exactly the thing that never answers in that state.
-      //
-      // A clip makes this moot: the executor forces the compositor path for a
-      // clipped capture, because the renderer path cannot take a rectangle.
-      const preferRenderer = !this.isOnScreen(tab) && !clip;
-      if (preferRenderer) {
-        /*
-         * Force one frame before copying it.
-         *
-         * The renderer stops painting a page whose window it believes is not
-         * shown — minimised, or parked at opacity 0 by a headless run — and
-         * `invalidate()` alone only asks the guest for a frame. It does not
-         * produce one while the *embedder* is throttled: measured on a
-         * minimised window, a page opened after the window was minimised has
-         * never rastered, `Page.captureScreenshot` never replies, and
-         * `capturePage` times out too. When a stale surface does exist the
-         * capture copies that instead: a correctly sized, flat PNG returned as a
-         * success, which is worse than an error because nothing tells the
-         * caller the picture is empty.
-         *
-         * Both throttles have to come off for the duration — the host's stops
-         * the embedder, the guest's stops the page — and both get restored in
-         * the `finally`, so the app's steady-state behaviour is unchanged. This
-         * is a capture-time change only; the window is not left unthrottled.
-         */
-        const guestContents = tab.view.webContents;
-        const hostContents = this.host && !this.host.isDestroyed() ? this.host.webContents : undefined;
-        const hostThrottled = hostContents ? hostContents.getBackgroundThrottling() : undefined;
-        const guestThrottled = guestContents.isDestroyed() ? undefined : guestContents.getBackgroundThrottling();
-        try {
-          if (hostContents && hostThrottled) hostContents.setBackgroundThrottling(false);
-          if (!guestContents.isDestroyed() && guestThrottled) guestContents.setBackgroundThrottling(false);
-          return await tab.cdp.screenshot({
-            format: options.format,
-            quality: options.quality,
-            preferRenderer,
-            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-          });
-        } finally {
-          // Restore by the value that was read, never by assumption: a headless
-          // run starts with this off, and forcing it to `true` here would make
-          // that path start throttling.
-          if (hostContents && !hostContents.isDestroyed() && hostThrottled) {
-            hostContents.setBackgroundThrottling(true);
-          }
-          if (!guestContents.isDestroyed() && guestThrottled) guestContents.setBackgroundThrottling(true);
-        }
-      }
-      // The embedder has to have painted before its guest can. For a popped-
-      // out page that embedder is the popout window, not the main one.
-      await this.options.guests?.primeForCapture?.(this.options.popouts?.hostWebContents(tab.id));
-      return tab.cdp.screenshot({
-        format: options.format,
-        quality: options.quality,
-        preferRenderer,
-        ...(clip ? { clip } : {}),
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      });
-    })());
-    /*
-     * A page without its own root background composites over nothing, and the
-     * frame behind it keeps alpha 0 wherever nothing drew — which is every
-     * region between boxes, and all of it on an empty-looking page. A person
-     * looking at the same page in a browser sees white, because the widget
-     * under the page lays white under the canvas; no capture path carries that
-     * base, so this is where it gets put in. PNG only: JPEG has no alpha, and
-     * a parse failure leaves the capture untouched rather than destroying it.
-     */
-    const buffer = options.format === "jpeg" ? raw : flattenPngOntoWhite(raw);
-    if (options.format !== "jpeg" && pngIsFlat(buffer)) {
-      throw new FlatCaptureError();
-    }
-    mkdirSync(this.options.shotDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const extension = options.format === "jpeg" ? "jpg" : "png";
-    const file = join(this.options.shotDir, `${tab.id.slice(0, 8)}-${stamp}.${extension}`);
-    writeFileSync(file, buffer);
-    // The image also travels inline when asked. The file is still written: it is
-    // what a person opens afterwards, and one write costs nothing next to the
-    // capture. Only the inline copy is optional, because base64 in a tool result
-    // is paid for in tokens.
-    return {
-      path: file,
-      bytes: buffer.length,
-      ...(options.inline
-        ? { data: buffer.toString("base64"), mimeType: extension === "jpg" ? "image/jpeg" : "image/png" }
-        : {}),
-    };
+    return screenshotImpl(this.captureHost(), tabId, options);
   }
 
-  /** The page's current zoom factor, or 1 when it cannot be read. */
   private zoomFactorOf(tab: TabRecord): number {
-    try {
-      const factor = tab.view.webContents.getZoomFactor();
-      return factor > 0 ? factor : 1;
-    } catch {
-      return 1;
-    }
+    return zoomFactorOfImpl(tab);
   }
 
-  /**
-   * One clipped capture taken while the page's layout is pinned by a
-   * device-metrics override, returned as the finished image.
-   *
-   * The plain compositor surface covers only the widget-sized slice of a
-   * zoomed page's layout viewport (measured: at a 0.93 fit scale the pixels
-   * past the widget height read back as transparent, which is a black picture
-   * of a bottom-of-page element). Pinning the layout to the page's own viewport
-   * size makes the surface cover all of it for this one capture — which is why
-   * the whole capture lives inside this method: a rectangle carried out would
-   * be captured after the pin was gone.
-   *
-   * The pin's metrics mirror what the page already sees — its viewport size and
-   * its zoomed pixel ratio — so the re-layout inside the pin is the layout the
-   * page had anyway. The Electron zoom factor is neutralised for the pin: left
-   * up, it stacked with the override and re-laid the page a second time (the
-   * scrollbar alone moved every element), so the rectangle measured under it
-   * framed a stale spot. With the factor at 1 the override alone owns the
-   * geometry, and the element is measured there, after the pin.
-   *
-   * The pin is a moment: it is cleared before returning and the zoom factor is
-   * put back. If the pin is refused (a navigating page, a dead session) the
-   * capture falls back to the plain path — sized for the display ratio, the
-   * same answer the pre-lock code gave.
-   */
-  private async captureClipUnderLayoutLock(
-    tab: TabRecord,
-    spec: TargetInput,
-    options: {
-      format?: "png" | "jpeg";
-      quality?: number;
-      timeoutMs?: number;
-    },
-  ): Promise<Buffer> {
-    const contents = tab.view.webContents;
-    const fallbackClip = async (): Promise<{
-      clip: { x: number; y: number; width: number; height: number; scale: number };
-    }> => {
-      const box = await this.withDialogHint(tab, () =>
-        tab.cdp.evaluate<{
-          clip: { x: number; y: number; width: number; height: number } | null;
-          devicePixelRatio: number;
-        }>(buildElementRectExpression(spec)),
-      );
-      if (!box?.clip) {
-        throw new Error(`元素不在可视区域内，无法截取：${describeTarget(spec)}`);
-      }
-      const zoom = this.zoomFactorOf(tab);
-      const displayRatio = zoom > 0 ? box.devicePixelRatio / zoom : box.devicePixelRatio;
-      return {
-        clip: {
-          ...box.clip,
-          scale: 1 / (displayRatio > 0 ? displayRatio : 1),
-        },
-      };
-    };
-    const probe = await tab.cdp.evaluate<{
-      viewportWidth: number;
-      viewportHeight: number;
-      devicePixelRatio: number;
-    }>(
-      "(() => ({ viewportWidth: innerWidth, viewportHeight: innerHeight, devicePixelRatio: devicePixelRatio || 1 }))()",
-    );
-    try {
-      await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: probe.viewportWidth,
-        height: probe.viewportHeight,
-        deviceScaleFactor: probe.devicePixelRatio,
-        mobile: false,
-      });
-      if (!contents.isDestroyed()) contents.setZoomFactor(1);
-    } catch {
-      // Pin refused: measure in the ordinary layout; the caller captures there.
-      const { clip } = await fallbackClip();
-      return tab.cdp.screenshot({
-        format: options.format,
-        quality: options.quality,
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-        clip,
-      });
-    }
-    try {
-      const box = await this.withDialogHint(tab, () =>
-        tab.cdp.evaluate<{
-          clip: { x: number; y: number; width: number; height: number } | null;
-          devicePixelRatio: number;
-        }>(buildElementRectExpression(spec)),
-      );
-      if (!box?.clip) {
-        throw new Error(`元素不在可视区域内，无法截取：${describeTarget(spec)}`);
-      }
-      return await tab.cdp.screenshot({
-        format: options.format,
-        quality: options.quality,
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-        clip: {
-          ...box.clip,
-          scale: 1 / (box.devicePixelRatio > 0 ? box.devicePixelRatio : 1),
-        },
-      });
-    } finally {
-      await tab.cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
-      // Restored through the authority, not a snapshot: `applyZoom` answers
-      // "what should this page's factor be" (the fit scale a fixed viewport
-      // owns, else the zoom override, else the workspace default), which stays
-      // right even if a layout event moved the factor while the pin held.
-      if (!contents.isDestroyed()) {
-        try {
-          this.applyZoom(tab, tab.zoomOverride ?? this.defaultZoom);
-        } catch {
-          // The page died under the capture; nothing to restore.
-        }
-      }
-    }
-  }
-
-  /**
-   * Whether this page is currently painting on screen.
-   *
-   * Reads the three inputs `viewIsOnScreen` needs. The result only decides which
-   * screenshot path to take, so a wrong answer costs a fallback, never
-   * correctness.
-   *
-   * 拆出的页面以弹窗为准，不读主窗口：主窗口最小化时弹窗照常出帧（CDP 快路），
-   * 弹窗自己最小化时无帧（CDP 不回复，必须退到 capturePage 渲染路径——spike
-   * 实测 2026-11-18）。读错窗口会让最小化的弹窗截图挂满整个超时。
-   */
   private isOnScreen(tab: TabRecord): boolean {
-    if (tab.view.webContents.isDestroyed()) return false;
-    const popouts = this.options.popouts;
-    if (popouts?.has(tab.id)) {
-      const visibility = popouts.visibility(tab.id);
-      const size = popouts.contentSize(tab.id);
-      const bounds = tab.view.getBounds();
-      return Boolean(
-        visibility?.visible &&
-          !visibility.minimized &&
-          (size?.width ?? 0) > 0 &&
-          (size?.height ?? 0) > 0 &&
-          bounds.width > 0 &&
-          bounds.height > 0,
-      );
-    }
-    const host = this.host;
-    if (!host || host.isDestroyed()) return false;
-    return viewIsOnScreen(tab.view.getBounds(), this.hostContentSize(), {
-      visible: host.isVisible(),
-      minimized: host.isMinimized(),
-    });
+    return isOnScreenImpl(this.captureHost(), tab);
   }
 
-  /**
-   * Checks the tab's session against a protected path: an in-page fetch with
-   * cookies (plus the site's localStorage token when configured), so the answer
-   * reflects this tab's own partition, not a cached record. Callers use it to
-   * decide whether a launch still needs a login.
-   *
-   * The HTTP status and the signed-out marker travel back unmerged: the launch
-   * pipeline only wants `signedIn`, while a login check that is stored on the
-   * account reports them in its detail line.
-   */
   async authProbe(
     tabId: string,
     checkPath: string,
     baseUrl: string,
     signedOutMarker?: string,
     token?: AuthTokenSource,
-  ): Promise<{
-    ok: boolean;
-    signedIn?: boolean;
-    status?: number;
-    signedOut?: boolean;
-    reason?: string;
-  }> {
-    const tab = this.requireTab(tabId);
-    let expected = "";
-    try {
-      expected = new URL(baseUrl).origin;
-    } catch {
-      return { ok: false, reason: "bad-site" };
-    }
-    let origin = "";
-    try {
-      origin = await tab.cdp.evaluate<string>("location.origin");
-    } catch {
-      return { ok: false, reason: "not-loaded" };
-    }
-    if (!origin || origin === "null") return { ok: false, reason: "not-loaded" };
-    if (origin !== expected) return { ok: false, reason: "cross-origin" };
-    let result: { ok?: boolean; body?: string; status?: number } | undefined;
-    try {
-      // awaitPromise is mandatory here: the expression is an async IIFE around
-      // a fetch, and without it Runtime.evaluate returns the unsettled Promise,
-      // which serializes to `{}` — every probe would read as signed out.
-      result = await tab.cdp.evaluate<{ ok: boolean; body?: string; status?: number }>(
-        buildAuthCheckExpression(checkPath, token),
-        { awaitPromise: true },
-      );
-    } catch {
-      return { ok: false, reason: "probe-failed" };
-    }
-    if (!result) return { ok: false, reason: "probe-failed" };
-    // A 200 envelope that carries the site's signed-out marker is signed out,
-    // no matter what the HTTP status says.
-    const signedOut = bodyMarksSignedOut(result.body, signedOutMarker);
-    const signedIn = result.ok === true && !signedOut;
-    return {
-      ok: true,
-      signedIn,
-      signedOut,
-      ...(typeof result.status === "number" ? { status: result.status } : {}),
-    };
+  ) {
+    return authProbeImpl(this.captureHost(), tabId, checkPath, baseUrl, signedOutMarker, token);
   }
 
-  /**
-   * 在这个账号已打开的内置页面里检测登录状态。
-   *
-   * 内置页面与外部窗口是两套互不相干的登录状态。账号的根页面开在内置浏览器
-   * 里时，「现在登没登录」说的是这一套——AI 操作的、用户看着的都是它。
-   *
-   * @returns 页面在站点自己的源上并成功问到了检测接口时给出 HTTP 状态与
-   *   「未登录标记」是否出现；页面开着但问不到（不在站点源上、还没加载完）
-   *   时是 "unavailable"；这个账号在内置浏览器里没有打开页面时是 undefined
-   */
   async authProbeOfIdentity(
     identityId: string,
     site: { authCheckPath?: string; baseUrl: string; authCheckSignedOut?: string },
     token?: AuthTokenSource,
-  ): Promise<{ httpStatus: number; signedOut: boolean } | "unavailable" | undefined> {
-    const root = this.findIdentityRoot(identityId);
-    // 没有检测地址就没有可问的接口；调用方只在站点配了检测路径时才会走到这里。
-    if (!root || !site.authCheckPath) return undefined;
-    const probe = await this.authProbe(
-      root.id,
-      site.authCheckPath,
-      site.baseUrl,
-      site.authCheckSignedOut,
-      token,
-    );
-    if (!probe.ok || probe.status === undefined) return "unavailable";
-    return { httpStatus: probe.status, signedOut: probe.signedOut === true };
+  ) {
+    return authProbeOfIdentityImpl(this.captureHost(), identityId, site, token);
   }
 
-  /** Fills the saved credentials of the tab's identity, when it has any. */
-  async fillLogin(tabId: string): Promise<{
-    ok: boolean;
-    reason?: string;
-    submitted?: boolean;
-    missingFields?: string[];
-  }> {
-    const tab = this.requireTab(tabId);
-    if (!tab.identityId) return { ok: false, reason: "no-identity" };
-    const resolved = await this.options.resolveLogin?.(tab.identityId);
-    if (!resolved) return { ok: false, reason: "no-password" };
-    // The resolver's own words, not a generic "no password": it is the only
-    // place that knows whether the account or its site is the one missing it.
-    if (!resolved.ok) return { ok: false, reason: resolved.missing };
-    const payload = resolved.payload;
-    const origin = await tab.cdp.evaluate<string>("location.origin");
-    // A tab created with a URL is still on about:blank for a moment, where
-    // `location.origin` is the string "null". That is "not there yet", not a
-    // cross-origin page: reporting it as cross-origin made the fill scheduler
-    // give up on its first attempt and never type anything.
-    if (!origin || origin === "null") return { ok: false, reason: "password-field-not-found" };
-    let expected = "";
-    try {
-      expected = new URL(payload.baseUrl).origin;
-    } catch {
-      return { ok: false, reason: "bad-site" };
-    }
-    if (origin !== expected) return { ok: false, reason: "cross-origin" };
-    return this.runFill(tab, payload);
+  async fillLogin(tabId: string) {
+    return fillLoginImpl(this.captureHost(), tabId);
   }
 
-  private async runFill(
-    tab: TabRecord,
-    payload: EmbeddedLoginPayload,
-  ): Promise<{ ok: boolean; reason?: string; submitted?: boolean; missingFields?: string[] }> {
-    const result = await tab.cdp.evaluate<{
-      ok: boolean;
-      reason?: string;
-      submitted: boolean;
-      missingExtra: string[];
-    }>(
-      buildFillExpression({
-        username: payload.username,
-        password: payload.password,
-        submit: payload.submit,
-        extraFields: payload.extraFields,
-      }),
-    );
-    if (!result.ok) return { ok: false, reason: result.reason ?? "fill-failed" };
-    return {
-      ok: true,
-      submitted: result.submitted,
-      missingFields: result.missingExtra,
-    };
-  }
-
-  /**
-   * In-page search. Chromium does the matching; the host only draws the bar.
-   *
-   * `findInPage` returns a request id and the result arrives on `found-in-page`,
-   * possibly in several updates while the count settles. The first non-empty
-   * final update is the answer; a tab with no matches resolves with zero.
-   */
   async findInTab(
     tabId: string,
     text: string,
     options: { forward?: boolean; findNext?: boolean } = {},
   ): Promise<{ matches: number; activeMatch: number }> {
-    const tab = this.requireTab(tabId);
-    const contents = tab.view.webContents;
-    if (!text) {
-      contents.stopFindInPage("clearSelection");
-      return { matches: 0, activeMatch: 0 };
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-      let last = { matches: 0, activeMatch: 0 };
-      let quietTimer: NodeJS.Timeout | undefined;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(hardTimer);
-        if (quietTimer) clearTimeout(quietTimer);
-        contents.removeListener("found-in-page", listener);
-        resolve(last);
-      };
-      // Chromium reports an initial zero-count update before the real match list,
-      // and a renderer that was just restored from minimised can be throttled
-      // enough that the second update lands well after the first. A zero is
-      // therefore only final once the stream has been quiet for a while.
-      const hardTimer = setTimeout(finish, 6_000);
-      const listener = (
-        _event: unknown,
-        result: { finalUpdate: boolean; matches: number; activeMatchOrdinal: number },
-      ) => {
-        if (!result.finalUpdate) return;
-        last = { matches: result.matches, activeMatch: result.activeMatchOrdinal };
-        if (quietTimer) clearTimeout(quietTimer);
-        if (result.matches > 0) {
-          finish();
-          return;
-        }
-        quietTimer = setTimeout(finish, 900);
-      };
-      contents.on("found-in-page", listener);
-      // Passing `findNext: false` explicitly makes Electron 44 emit no
-      // `found-in-page` at all — a fresh search has to omit the field entirely.
-      // Only a genuine "next match" call carries it.
-      const forward = options.forward ?? true;
-      if (options.findNext) contents.findInPage(text, { findNext: true, forward });
-      else if (!forward) contents.findInPage(text, { forward: false });
-      else contents.findInPage(text);
-    });
+    return findInTabImpl(this.captureHost(), tabId, text, options);
   }
 
   stopFind(tabId: string): void {
-    const tab = this.requireTab(tabId);
-    tab.view.webContents.stopFindInPage("clearSelection");
+    stopFindImpl(this.captureHost(), tabId);
   }
 
   /**
@@ -7389,254 +5269,53 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    * Snapping to it means the same two keystrokes land on the same factor as a
    * real browser, instead of drifting through arbitrary percentages.
    */
+  private emulationHost(): PageEmulationHost<TabRecord> {
+    return {
+      host: this.host,
+      tabs: this.tabs,
+      stage: this.stage,
+      stagedTabs: this.stagedTabs,
+      defaultZoom: this.defaultZoom,
+      getTouchCursorTimer: () => this.touchCursorTimer,
+      setTouchCursorTimer: (timer) => {
+        this.touchCursorTimer = timer;
+      },
+      requireTab: (id) => this.requireTab(id),
+      viewportOf: (tab) => this.viewportOf(tab),
+      applyZoom: (tab, percent) => this.applyZoom(tab, percent),
+      applyLayout: () => this.applyLayout(),
+      emitState: () => this.emitState(),
+      syncSessionHold: (tab) => this.syncSessionHold(tab),
+    };
+  }
+
   zoomBy(tabId: string, direction: "in" | "out" | "reset"): number {
-    const tab = this.requireTab(tabId);
-    // Ctrl +/- does nothing while a fixed viewport is active: the zoom factor is
-    // the fit scale there, and stepping it would silently change the CSS
-    // viewport size the mode promised. Reset exits viewport mode too, which is
-    // the natural way back from the keyboard.
-    const viewport = this.viewportOf(tab);
-    if (viewport && direction !== "reset") {
-      // Still answer the gesture. With no toolbar readout, a keystroke that
-      // changes nothing and says nothing reads as a dead shortcut; the same
-      // overlay as a real zoom at least names the state the page is in.
-      const percent = Math.round((tab.viewportScale ?? 1) * 100);
-      this.announceZoom(tab, percent);
-      return percent;
-    }
-    // Reset clears the page's own choice, not the viewport feature as a whole:
-    // with a workspace default in effect, "reset" means "back to what everything
-    // else uses", which is the only reading that does not silently switch off a
-    // global setting from one page's keyboard shortcut.
-    if (viewport) this.setViewport(tabId, undefined);
-    const current = tab.zoomOverride ?? this.defaultZoom;
-    const next =
-      direction === "reset"
-        ? this.defaultZoom
-        : clampZoom(ZOOM_STEPS[neighborZoomStep(current, direction)] ?? current);
-    this.applyZoom(tab, next);
-    // Reset means "back to the default", which is not an override.
-    if (direction === "reset" || next === this.defaultZoom) delete tab.zoomOverride;
-    else tab.zoomOverride = next;
-    this.announceZoom(tab, next);
-    this.emitState();
-    return next;
+    return zoomByImpl(this.emulationHost(), tabId, direction);
   }
 
-  /**
-   * Tells the chrome what a zoom gesture landed on.
-   *
-   * The toolbar used to show this number permanently, so a keyboard user could
-   * look up and see the result. With the stepper gone the gesture needs its own
-   * feedback — a short overlay, exactly like the one every browser draws — and
-   * only the main process knows a gesture happened, because Ctrl +/- and
-   * Ctrl+wheel are consumed inside the page.
-   */
   private announceZoom(tab: TabRecord, percent: number): void {
-    const host = this.host;
-    if (!host || host.isDestroyed()) return;
-    host.webContents.send("embedded:zoom-notice", {
-      tabId: tab.id,
-      zoom: Math.round(percent),
-    });
+    announceZoomImpl(this.emulationHost(), tab, percent);
   }
 
-  /**
-   * Sets this page's own viewport, or clears the override.
-   *
-   * `size` pins the page; `null` is an explicit "adaptive even though a default
-   * exists"; `undefined` returns it to following the workspace default. Those
-   * three answers are the menu's three rows, and the difference between null and
-   * undefined is visible in the chrome: "自适应" on this page while others still
-   * follow the workspace default.
-   *
-   * The zoom override survives the trip: while a viewport is active the fit
-   * scale owns the zoom factor, and going back to adaptive re-applies whatever
-   * the page was zoomed to before, so the mode feels like a lens you put on and
-   * take off rather than a setting that resets your zoom.
-   */
   setViewport(
     tabId: string,
     size: EmbeddedViewport | null | undefined,
   ): EmbeddedViewport | null | undefined {
-    const tab = this.requireTab(tabId);
-    /*
-     * Choosing a size replaces the device rather than layering under it.
-     *
-     * A device already carries a size; keeping both would leave two sources
-     * disagreeing about how wide the page is, and the menu would show a tick on
-     * a device the page is not actually wearing. Moving from "iPhone" to a plain
-     * 390×844 viewport means "keep the size, stop pretending to be a phone",
-     * which is the direction people debug in.
-     */
-    if (tab.device) {
-      void this.applyDevice(tab, undefined);
-    }
-    if (size === undefined) delete tab.viewportOverride;
-    else tab.viewportOverride = size;
-    if (!this.viewportOf(tab)) {
-      delete tab.viewportScale;
-      this.applyZoom(tab, tab.zoomOverride ?? this.defaultZoom);
-    }
-    this.applyLayout();
-    this.emitState();
-    return size;
+    return setViewportImpl(this.emulationHost(), tabId, size);
   }
 
-  /**
-   * Applies, replaces or clears a page's device emulation.
-   *
-   * Three things have to move together and they live in different places:
-   *
-   * - **Geometry** (`setDeviceMetricsOverride`) changes the layout viewport, the
-   *   DPR the page reads and whether it believes it is mobile, which is what
-   *   media queries and `innerWidth` see.
-   * - **Touch** is a separate switch. Without it a page that feature-detects
-   *   `maxTouchPoints` serves its desktop UI at a phone width, which looks like
-   *   the emulation half-failed.
-   * - **UA** is a third switch again. Sites that branch on it (a `/m` redirect,
-   *   "open our app" banners) only react to this one.
-   *
-   * All of it is applied through CDP, and CDP overrides do **not** survive the
-   * session being released: the guest manager detaches after 1.5 seconds idle
-   * (deliberately — a long-lived debugger session is detectable), and a reopened
-   * session comes back at the real viewport, desktop DPR, no touch. Measured, not
-   * assumed. So a page wearing a device pins its session for as long as it wears
-   * it; that is the one page the user has explicitly asked to treat as a
-   * test target, which is the right place to spend the detectability.
-   */
   async setDevice(tabId: string, device: EmbeddedDevice | null): Promise<EmbeddedDevice | null> {
-    const tab = this.requireTab(tabId);
-    /*
-     * Clearing keeps the size as a plain viewport.
-     *
-     * The alternative — snapping back to the cell — throws away the layout the
-     * user was looking at, and "stop pretending to be a phone" is not the same
-     * request as "stop being 390 wide". A device is a superset; dropping back
-     * down keeps the part that still applies.
-     */
-    const keepSize = device ? undefined : tab.device;
-    await this.applyDevice(tab, device ?? undefined);
-    if (keepSize) tab.viewportOverride = { width: keepSize.width, height: keepSize.height };
-    this.applyLayout();
-    this.emitState();
-    return device;
+    return setDeviceImpl(this.emulationHost(), tabId, device);
   }
 
-  /** Pushes one device (or none) into the page over CDP. */
   private async applyDevice(
     tab: TabRecord,
     device: EmbeddedDevice | undefined,
     options: { reapply?: boolean } = {},
   ): Promise<void> {
-    const contents = tab.view.webContents;
-    if (contents.isDestroyed()) return;
-    const before = tab.device;
-    if (device) tab.device = device;
-    else delete tab.device;
-    // `reapply` is for a fresh document: the record did not change, but the page
-    // forgot everything, so the overrides have to be sent again.
-    const changed =
-      options.reapply === true ||
-      !before !== !device ||
-      (device && before && JSON.stringify(before) !== JSON.stringify(device));
-    if (!changed) return;
-    if (options.reapply) {
-      // A fresh document starts with no mouse-to-touch conversion.
-      delete tab.mouseTouchEnabled;
-    } else {
-      // Do not carry the native touch cursor into the next device state; the
-      // poller turns it back on if the pointer is over this page.
-      this.setMouseTouch(tab, false);
-    }
-    try {
-      if (device) {
-        await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
-          width: device.width,
-          height: device.height,
-          deviceScaleFactor: device.dpr,
-          /*
-           * Mobile viewport behaviour is not the touch switch.
-           *
-           * It used to be `device.touch`. Turning touch off on a phone then
-           * switched the metrics override into desktop mode, where the page's
-           * fit-to-cell zoom is applied a second time: a 393×852 iPhone
-           * reported `innerWidth` 427 and `devicePixelRatio` 2.76. The device
-           * is still a phone without touch, and its DPR/UA say so — only a
-           * plain desktop size (the viewport path) is non-mobile.
-           */
-          mobile: device.touch || device.dpr > 1 || Boolean(device.userAgent),
-        });
-        await tab.cdp.send("Emulation.setTouchEmulationEnabled", {
-          enabled: device.touch,
-          maxTouchPoints: device.touch ? 5 : 1,
-        });
-        /*
-         * Capability is not behaviour.
-         *
-         * `setTouchEmulationEnabled` only raises `maxTouchPoints`: a real mouse
-         * still produces mouse events, so a drag selects text instead of
-         * scrolling and the page never sees a finger. The second command —
-         * mouse-to-touch conversion — is deliberately not sent here: it also
-         * installs Chromium's native touch cursor on the whole window, so the
-         * pointer poller turns it on only while the pointer is over this page.
-         */
-        if (!device.touch) this.setMouseTouch(tab, false);
-        if (device.userAgent) {
-          await tab.cdp.send("Emulation.setUserAgentOverride", {
-            userAgent: device.userAgent,
-          });
-        } else {
-          await tab.cdp.send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
-        }
-      } else {
-        await tab.cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
-        await tab.cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(
-          () => undefined,
-        );
-        await tab.cdp
-          .send("Emulation.setEmitTouchEventsForMouse", { enabled: false })
-          .catch(() => undefined);
-        await tab.cdp.send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(
-          () => undefined,
-        );
-      }
-    } catch {
-      // A page that navigated mid-call has nothing to emulate. The device stays
-      // on the record so the next load re-applies it.
-    }
-    // Pinned while wearing a device: idle release would silently drop all three
-    // overrides, and the page would quietly become a desktop browser again.
-    this.syncSessionHold(tab);
-    this.syncTouchCursorPoller();
+    return applyDeviceImpl(this.emulationHost(), tab, device, options);
   }
 
-  /**
-   * Applies, replaces or clears one page's environment overrides.
-   *
-   * Four independent dials, each with its own protocol story:
-   *
-   * - **Timezone** has no explicit clear command: an empty `timezoneId` is how
-   *   Chromium itself unsets the override, and that is what DevTools sends.
-   * - **Media type** is the same shape — an empty string means "stop pretending".
-   * - **Offline** rides `Network.emulateNetworkConditions`. Restoring goes back
-   *   to unlimited throughput (`-1`), which is the protocol's "no cap" marker,
-   *   not zero: zero would be a link that exists but never moves a byte.
-   * - **Geolocation** is the one domain with a real clear command
-   *   (`clearGeolocationOverride`).
-   *
-   * A key that is present in `patch` — even as `undefined`/`null` — is applied
-   * or cleared; a key left out entirely is untouched. The returned object is
-   * what is in force afterwards, read back from the tab record rather than from
-   * CDP, which has no "what is overridden" query. Any override pins the CDP
-   * session the same way device emulation does: the idle detach would silently
-   * drop every one of these and the page would drift back to reality mid-run.
-   *
-   * Known limit, stated rather than papered over: overriding coordinates does
-   * not grant the page the *permission* to call the geolocation API. A page the
-   * user has not granted will fail at its permission check and never see the
-   * coordinates — permission grants sit in the forbidden CDP tier on purpose.
-   */
   async setEmulation(
     tabId: string,
     patch: {
@@ -7646,175 +5325,23 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       geolocation?: EmbeddedGeolocation | null;
     },
   ): Promise<EmbeddedEmulation> {
-    const tab = this.requireTab(tabId);
-    const next: EmbeddedEmulation = { ...(tab.emulation ?? {}) };
-    const contents = tab.view.webContents;
-    if (contents.isDestroyed()) throw new Error("页面已关闭");
-
-    if ("timezone" in patch) {
-      const value = typeof patch.timezone === "string" ? patch.timezone.trim() : "";
-      if (value) {
-        // Reject a name the page's own Intl would reject, so the tool call says
-        // "Asia/Tokyo is misspelled" instead of a silent no-op override.
-        try {
-          new Intl.DateTimeFormat("en-US", { timeZone: value });
-        } catch {
-          throw new Error(`不是有效的 IANA 时区名：${value}`);
-        }
-        await tab.cdp.send("Emulation.setTimezoneOverride", { timezoneId: value });
-        next.timezone = value;
-      } else {
-        await tab.cdp.send("Emulation.setTimezoneOverride", { timezoneId: "" });
-        delete next.timezone;
-      }
-    }
-
-    if ("mediaType" in patch) {
-      const value = typeof patch.mediaType === "string" ? patch.mediaType.trim() : "";
-      await tab.cdp.send("Emulation.setEmulatedMedia", { media: value });
-      if (value) next.mediaType = value;
-      else delete next.mediaType;
-    }
-
-    if ("offline" in patch) {
-      const offline = patch.offline === true;
-      /*
-       * `emulateNetworkConditions` lives in the Network domain, and a domain
-       * that was never enabled accepts the command but applies nothing —
-       * measured, not guessed: without this the page's own fetch sails through
-       * an "offline" override. The frontend always enables first, so that is
-       * what this does too. Enabling starts an event stream, but the override
-       * pins the session anyway, so the cost is already being paid.
-       */
-      await tab.cdp.send("Network.enable").catch(() => undefined);
-      await tab.cdp.send("Network.emulateNetworkConditions", offline
-        ? { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }
-        : { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-      if (offline) next.offline = true;
-      else delete next.offline;
-    }
-
-    if ("geolocation" in patch) {
-      const value = patch.geolocation;
-      if (
-        value &&
-        Number.isFinite(value.latitude) &&
-        Number.isFinite(value.longitude)
-      ) {
-        const params = {
-          latitude: value.latitude,
-          longitude: value.longitude,
-          accuracy: Number.isFinite(value.accuracy) && (value.accuracy as number) > 0
-            ? (value.accuracy as number)
-            : 1,
-        };
-        await tab.cdp.send("Emulation.setGeolocationOverride", params);
-        next.geolocation = params;
-      } else {
-        await tab.cdp.send("Emulation.clearGeolocationOverride");
-        delete next.geolocation;
-      }
-    }
-
-    if (Object.keys(next).length === 0) delete tab.emulation;
-    else tab.emulation = next;
-    this.syncSessionHold(tab);
-    return { ...next };
+    return setEmulationImpl(this.emulationHost(), tabId, patch);
   }
 
-  /**
-   * Turns mouse-to-touch conversion on or off for one page.
-   *
-   * Chromium's conversion comes with a native touch cursor image. Leaving it
-   * enabled while the pointer is away is what painted that gray dot over the
-   * toolbar and DevTools. The capability (`setTouchEmulationEnabled`) stays on
-   * for the whole document so `maxTouchPoints` never flickers; only the mouse
-   * conversion follows the pointer.
-   */
   private setMouseTouch(tab: TabRecord, enabled: boolean): void {
-    if (tab.view?.webContents.isDestroyed()) {
-      delete tab.mouseTouchEnabled;
-      return;
-    }
-    // Disabling after a device was cleared still has to reach the page.
-    if (enabled && !tab.device?.touch) return;
-    if (tab.mouseTouchEnabled === enabled) return;
-    if (!enabled && tab.mouseTouchEnabled === undefined) return;
-    tab.mouseTouchEnabled = enabled;
-    void tab.cdp
-      .send("Emulation.setEmitTouchEventsForMouse", { enabled, configuration: "mobile" })
-      .catch(() => {
-        // A page that navigated mid-call has no state to correct. Mark the
-        // command as outstanding in the direction that makes the next tick
-        // retry: an enable retries as "unknown", a disable as "still on".
-        if (tab.mouseTouchEnabled === enabled) {
-          tab.mouseTouchEnabled = enabled ? undefined : true;
-        }
-      });
+    setMouseTouchImpl(tab, enabled);
   }
 
-  /**
-   * Starts or stops the pointer feed that scopes mouse-to-touch conversion.
-   *
-   * Chromium's conversion installs a native cursor image on the window, so it
-   * must only run while the pointer is actually over a touch page. Main polls
-   * the system pointer, enables conversion for the page under it, and disables
-   * it everywhere else. The interval runs only while a touch page is on stage
-   * and the window has focus.
-   */
   private syncTouchCursorPoller(): void {
-    const host = this.host;
-    const active =
-      Boolean(host && !host.isDestroyed() && host.isFocused() && !host.isMinimized()) &&
-      Boolean(this.stage) &&
-      this.tabs.some(
-        (tab) => tab.device?.touch && tab.view && !tab.view.webContents.isDestroyed(),
-      );
-    if (!active) {
-      this.stopTouchCursorPoller();
-      return;
-    }
-    if (this.touchCursorTimer) return;
-    this.touchCursorTimer = setInterval(() => this.tickTouchCursor(), 16);
-    this.tickTouchCursor();
+    syncTouchCursorPollerImpl(this.emulationHost());
   }
 
   private stopTouchCursorPoller(): void {
-    if (this.touchCursorTimer) {
-      clearInterval(this.touchCursorTimer);
-      this.touchCursorTimer = undefined;
-    }
-    for (const tab of this.tabs) {
-      if (tab.mouseTouchEnabled) this.setMouseTouch(tab, false);
-    }
+    stopTouchCursorPollerImpl(this.emulationHost());
   }
 
   private tickTouchCursor(): void {
-    const host = this.host;
-    const stage = this.stage;
-    if (
-      !host ||
-      host.isDestroyed() ||
-      !host.isFocused() ||
-      host.isMinimized() ||
-      !stage ||
-      !this.tabs.some(
-        (tab) => tab.device?.touch && tab.view && !tab.view.webContents.isDestroyed(),
-      )
-    ) {
-      this.stopTouchCursorPoller();
-      return;
-    }
-    const point = screen.getCursorScreenPoint();
-    const content = host.getContentBounds();
-    for (const tab of this.tabs) {
-      const inside = Boolean(
-        tab.device?.touch &&
-          this.stagedTabs.has(tab.id) &&
-          pointerInsidePage(point, content, stage, tab.view.getBounds()),
-      );
-      if (tab.device?.touch) this.setMouseTouch(tab, inside);
-    }
+    tickTouchCursorImpl(this.emulationHost());
   }
 
   /**
@@ -7859,1015 +5386,174 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
    * (zero-sized, not closed — its console history has to survive a trip to
    * another tab and back) while one of ours is showing.
    */
-  showDevtoolsTab(tabId: string, tab: "front-end" | "device" | "performance"): void {
-    const record = this.requireTab(tabId);
-    if (!record.devtools) throw new Error("开发者工具面板没有打开");
-    record.devtoolsTab = tab === "front-end" ? undefined : tab;
-    if (tab === "front-end") this.placeDevTools(record);
-    else record.devtools.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    /*
-     * Sampled only while its tab is showing.
-     *
-     * The sampler pins the CDP session, and a pinned session is detectable by
-     * the page. Keeping it running after the user looks away would pay that
-     * cost for numbers nobody is reading — so leaving the tab stops it.
-     */
-    if (tab === "performance") void this.startPerfSampling(record);
-    else {
-      this.stopPerfSampling(record);
-      if (record.threads?.owner === "panel") this.stopThreadSampling(record);
-    }
-    this.emitState();
+  private perfHost(): PerfMonitorHost<TabRecord> {
+    return {
+      tabs: this.tabs,
+      perfConfig: this.perfConfig,
+      perfAiIdleMs: this.perfAiIdleMs,
+      findTab: (id) => this.findTab(id),
+      requireTab: (id) => this.requireTab(id),
+      emitState: () => this.emitState(),
+      syncSessionHold: (tab) => this.syncSessionHold(tab),
+      placeDevTools: (tab) => this.placeDevTools(tab),
+    };
   }
 
-  /** Samples this page's performance metrics, replacing any earlier history. */
+  private devtoolsHost(): DevToolsHost<TabRecord, ViewRecord> {
+    return {
+      host: this.host,
+      tabs: this.tabs,
+      stage: this.stage,
+      activeTabId: this.activeTabId,
+      getDevtoolsParked: () => this.devtoolsParked,
+      setDevtoolsParkedFlag: (parked) => {
+        this.devtoolsParked = parked;
+      },
+      getDevtoolsLanguagePrimed: () => this.devtoolsLanguagePrimed,
+      setDevtoolsLanguagePrimed: (primed) => {
+        this.devtoolsLanguagePrimed = primed;
+      },
+      getDevtoolsResize: () => this.devtoolsResize,
+      setDevtoolsResize: (session) => {
+        this.devtoolsResize = session;
+      },
+      findTab: (id) => this.findTab(id),
+      requireTab: (id) => this.requireTab(id),
+      activeView: () => this.activeView(),
+      activePageOf: (instanceId) => this.activePageOf(instanceId),
+      pageForSlot: (view, index) => this.pageForSlot(view, index),
+      viewportOf: (tab) => this.viewportOf(tab),
+      devtoolsOpen: (tab) => this.devtoolsOpen(tab),
+      isBlankTab: (tab) => isBlankTab(tab),
+      wakeTab: (id) => this.wakeTab(id),
+      stopPerfSampling: (tab) => this.stopPerfSampling(tab),
+      stopThreadSampling: (tab) => this.stopThreadSampling(tab),
+      applyLayout: () => this.applyLayout(),
+      emitState: () => this.emitState(),
+    };
+  }
+
+  showDevtoolsTab(tabId: string, tab: "front-end" | "device" | "performance"): void {
+    showDevtoolsTabImpl(this.perfHost(), tabId, tab);
+  }
+
   private async startPerfSampling(tab: TabRecord, owner: "panel" | "ai" = "panel"): Promise<void> {
-    this.stopPerfSampling(tab);
-    const contents = tab.view.webContents;
-    if (contents.isDestroyed()) return;
-    tab.perf = {
-      history: [],
-      previous: undefined,
-      startedAt: Date.now(),
-      firstAt: Date.now(),
-      owner,
-    };
-    try {
-      // Quiet channel: enabling the counters is observation, and a sampling
-      // start must not wake the page it is about to measure.
-      await tab.cdp.sendQuiet("Performance.enable");
-    } catch {
-      // A page that cannot be sampled reports an empty series rather than an
-      // error: the panel is still useful for reading the device tab.
-      return;
-    }
-    const generation = (tab.perfGeneration ?? 0) + 1;
-    tab.perfGeneration = generation;
-    const { intervalMs, windowMs } = this.perfConfig;
-    /** Last time the renderer was told about new samples; see the note below. */
-    let lastPublish = 0;
-    const tick = async (): Promise<void> => {
-      // A newer start (or a stop) invalidates this closure: without the check a
-      // second start would leave the first timer writing into its own record.
-      if (tab.perfGeneration !== generation || !tab.perf) return;
-      const now = Date.now();
-      // The rate for *this* sample is the gap since the previous reading. Using
-      // the total elapsed time averaged every spike into the whole run, which is
-      // why the first version drew near-flat lines on a page that was visibly
-      // busy.
-      const interval = now - tab.perf.firstAt;
-      tab.perf.firstAt = now;
-      try {
-        /*
-         * The heartbeat rides the quiet channel, and that is what lets a
-         * sampled page go back to sleep. `send` marks CDP traffic as AI
-         * activity, so the sampler's own 5 Hz read used to keep re-arming the
-         * sleep grace — an AI read started the sampler, the sampler kept the
-         * page awake, and "the page returns to sleep once AI traffic stops"
-         * never happened until sampling itself timed out. Watching must not
-         * hold the page awake: a frozen page just stops producing new
-         * readings, and the AI idle timer still retires the sampler.
-         */
-        const response = await tab.cdp.sendQuiet<{
-          metrics?: Array<{ name: string; value: number }>;
-        }>("Performance.getMetrics");
-        const raw: RawMetrics = {};
-        for (const item of response?.metrics ?? []) {
-          (raw as Record<string, number>)[item.name] = item.value;
-        }
-        const sample = deriveSample(tab.perf.previous, raw, interval, tab.perf.startedAt);
-        tab.perf.history = pushSample(tab.perf.history, sample, { windowMs, intervalMs });
-        tab.perf.previous = raw;
-        /*
-         * Publish at most once a second.
-         *
-         * Sampling runs at 5 Hz so a 200ms freeze is visible, but every publish
-         * runs the renderer's whole reactive pass; doing that 5×/s would make
-         * the panel itself the thing your are measuring. The panel polls, so it
-         * still refreshes five times a second — it just reads the array instead
-         * of being pushed a full workspace state each time.
-         */
-        if (now - lastPublish >= 1_000) {
-          lastPublish = now;
-          this.emitState();
-        }
-      } catch {
-        // The page navigated or went away mid-sample; the next tick either
-        // recovers or the tab is gone.
-      }
-      if (tab.perfGeneration !== generation || !tab.perf) return;
-      tab.perf.timer = setTimeout(() => void tick(), intervalMs);
-      tab.perf.timer.unref?.();
-    };
-    tab.perf.timer = setTimeout(() => void tick(), intervalMs);
-    tab.perf.timer.unref?.();
-    // Same reason as the device overrides: the counters reset with a new
-    // document, so the series has to restart rather than draw a cliff.
-    this.syncSessionHold(tab);
+    return startPerfSamplingImpl(this.perfHost(), tab, owner);
   }
 
   private stopPerfSampling(tab: TabRecord): void {
-    if (tab.perf?.timer) clearTimeout(tab.perf.timer);
-    if (tab.perf?.aiIdleTimer) clearTimeout(tab.perf.aiIdleTimer);
-    delete tab.perf;
-    tab.perfGeneration = (tab.perfGeneration ?? 0) + 1;
-    // A device or a script registration still needs the session; the predicate
-    // knows about all of them.
-    this.syncSessionHold(tab);
+    stopPerfSamplingImpl(this.perfHost(), tab);
   }
 
-  /** The samples taken so far, for the panel to draw. */
   perfHistory(tabId: string): PerfSample[] {
     return this.findTab(tabId)?.perf?.history ?? [];
   }
 
-  /**
-   * 启动线程级采样：周期录一小段 Tracing，聚合出每条线程的占用。
-   *
-   * 与 {@link startPerfSampling} 并存但独立：那个读计数器，开销可忽略、可
-   * 高频；这个要真的录 trace，每窗 15–30ms 传输（实测）。所以它默认不跑，
-   * 由面板的线程分组展开或 AI 工具按需调用。
-   *
-   * Chromium 的 Tracing 是进程组全局会话，同一时刻只能有一个标签页录制；
-   * 切到新标签页启动时先停掉其他标签页的线程采样，避免第二个静默失败。
-   */
   private startThreadSampling(
     tab: TabRecord,
     owner: "panel" | "ai" = "panel",
     idleMs = this.perfAiIdleMs,
   ): void {
-    // 面板已开着时 AI 读取复用现有采样器，不重置历史也不改成 ai owner。
-    if (tab.threads && !tab.threads.stopped) {
-      if (owner === "panel") {
-        if (tab.threads.aiIdleTimer) {
-          clearTimeout(tab.threads.aiIdleTimer);
-          delete tab.threads.aiIdleTimer;
-        }
-        tab.threads.owner = "panel";
-      } else if (tab.threads.owner === "ai") {
-        this.armThreadAiIdleTimer(tab.id, idleMs);
-      }
-      return;
-    }
-    // 同一时间只允许一个标签页持有全局 Tracing 会话。
-    for (const other of this.tabs) {
-      if (other.id !== tab.id && other.threads) this.stopThreadSampling(other);
-    }
-    this.stopThreadSampling(tab);
-    const generation = (tab.threadGeneration ?? 0) + 1;
-    tab.threadGeneration = generation;
-    tab.threads = {
-      rows: [],
-      previous: [],
-      startedAt: Date.now(),
-      windows: 0,
-      recording: false,
-      stopped: false,
-      owner,
-    };
-    const record = tab.threads;
-    if (owner === "ai") this.armThreadAiIdleTimer(tab.id, idleMs);
-
-    const tick = async (): Promise<void> => {
-      if (tab.threadGeneration !== generation || tab.threads !== record || record.stopped) return;
-      // 上一轮还没收尾就不叠加：Tracing 不能并行开两个会话内录制。
-      if (!record.recording) {
-        record.recording = true;
-        try {
-          await this.captureThreadWindow(tab, record);
-        } catch {
-          // 页面导航或会话被释放；下一轮继续试。
-        } finally {
-          record.recording = false;
-        }
-        if (tab.threadGeneration !== generation || tab.threads !== record || record.stopped) return;
-        this.emitState();
-      }
-      tab.threads.timer = setTimeout(() => void tick(), THREAD_TRACE_INTERVAL_MS);
-      tab.threads.timer.unref?.();
-    };
-    // 第一窗立刻录，别让用户等两秒才看到第一根柱子。
-    void tick();
-    this.syncSessionHold(tab);
+    startThreadSamplingImpl(this.perfHost(), tab, owner, idleMs);
   }
 
   private armThreadAiIdleTimer(tabId: string, idleMs: number): void {
-    const tab = this.findTab(tabId);
-    if (!tab?.threads || tab.threads.owner !== "ai") return;
-    if (tab.threads.aiIdleTimer) clearTimeout(tab.threads.aiIdleTimer);
-    tab.threads.aiIdleTimer = setTimeout(() => {
-      const record = this.findTab(tabId);
-      if (record?.threads?.owner === "ai") {
-        this.stopThreadSampling(record);
-        this.emitState();
-      }
-    }, Math.max(0, idleMs));
-    tab.threads.aiIdleTimer.unref?.();
+    armThreadAiIdleTimerImpl(this.perfHost(), tabId, idleMs);
   }
 
-  /** 停止线程采样并丢掉历史。 */
   private stopThreadSampling(tab: TabRecord): void {
-    if (tab.threads?.timer) clearTimeout(tab.threads.timer);
-    if (tab.threads?.aiIdleTimer) clearTimeout(tab.threads.aiIdleTimer);
-    if (tab.threads) tab.threads.stopped = true;
-    delete tab.threads;
-    tab.threadGeneration = (tab.threadGeneration ?? 0) + 1;
-    this.syncSessionHold(tab);
+    stopThreadSamplingImpl(this.perfHost(), tab);
   }
 
-  /**
-   * 录一个窗口并按线程聚合，把结果并进历史。
-   *
-   * `Tracing.start` 之后必须等到 `Tracing.tracingComplete` 才拿到全部事件：
-   * `end` 只是请求结束，事件分多批 `dataCollected` 回来。提前读会把最后几批
-   * 丢掉，表现为最后活跃的那个线程占用偏低——正好是最该看见的那个。
-   */
-  private async captureThreadWindow(
-    tab: TabRecord,
-    record: NonNullable<TabRecord["threads"]>,
-  ): Promise<void> {
-    const events: TraceEvent[] = [];
-    let complete: (() => void) | undefined;
-    const done = new Promise<void>((resolve) => {
-      complete = resolve;
-    });
-    const contents = tab.view?.webContents;
-    const rendererPid =
-      contents && !contents.isDestroyed() && typeof contents.getOSProcessId === "function"
-        ? contents.getOSProcessId()
-        : undefined;
-    // 一个订阅处理两种事件：多订阅一次只是多一个监听器，但少写一份退订。
-    const off = tab.cdp.onEvent((method, params) => {
-      if (method === "Tracing.dataCollected") {
-        const value = (params as { value?: TraceEvent[] }).value;
-        if (Array.isArray(value)) events.push(...value);
-      } else if (method === "Tracing.tracingComplete") {
-        complete?.();
-      }
-    });
-    try {
-      await tab.cdp.send("Tracing.start", {
-        categories: "toplevel",
-        transferMode: "ReportEvents",
-      });
-      await new Promise((resolve) => setTimeout(resolve, THREAD_TRACE_WINDOW_MS));
-      await tab.cdp.send("Tracing.end");
-      // 事件传输有上限时间：一个卡死的页面不能让采样器永远挂着。
-      await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 3_000))]);
-    } finally {
-      off();
-    }
-
-    const { threads } = aggregateThreads(events, THREAD_TRACE_WINDOW_MS, { rendererPid });
-    // 合并用的是上一窗的 occupancy，而面板的行还带着曲线历史；两者分开存，
-    // 免得每次都要把历史拆回占用值再拼回去。
-    const merged = mergeThreadWindows(record.previous, threads);
-    record.previous = merged;
-    record.windows += 1;
-    const t = Date.now() - record.startedAt;
-
-    record.rows = merged.slice(0, 24).map((thread) => {
-      const previous = record.rows.find((row) => row.name === thread.name);
-      const history = [...(previous?.history ?? []), { t, percent: thread.percent }];
-      return {
-        name: thread.name,
-        label: threadLabel(thread.name),
-        process: thread.process,
-        percent: thread.percent,
-        peak: Math.max(previous?.peak ?? 0, thread.percent),
-        history: history.slice(-THREAD_HISTORY_MAX),
-        idleWindows: thread.idleWindows ?? 0,
-        ...(thread.housekeeping ? { housekeeping: true } : {}),
-      };
-    });
-  }
-
-  /** 面板读的线程快照。没有开始采样时返回空快照，而不是 undefined。 */
   threadSnapshot(tabId: string): ThreadSnapshot {
-    const tab = this.findTab(tabId);
-    if (tab?.threads?.owner === "ai") this.armThreadAiIdleTimer(tabId, this.perfAiIdleMs);
-    return {
-      rows: tab?.threads?.rows ?? [],
-      windowMs: THREAD_TRACE_WINDOW_MS,
-      windows: tab?.threads?.windows ?? 0,
-    };
+    return threadSnapshotImpl(this.perfHost(), tabId);
   }
 
-  /**
-   * 面板的线程分组展开/收起或 AI 按需采集时调用。
-   *
-   * 展开才开始录：Tracing 比计数器贵两个量级，而且录制期间会话是钉住的，
-   * 页面更容易被反自动化检测到。不看着的时候付这个代价没有理由。
-   */
   setThreadSampling(
     tabId: string,
     enabled: boolean,
     options: { owner?: "panel" | "ai"; idleMs?: number } = {},
   ): void {
-    const tab = this.findTab(tabId);
-    if (!tab) return;
-    const owner = options.owner ?? "panel";
-    if (enabled) {
-      this.startThreadSampling(tab, owner, options.idleMs ?? this.perfAiIdleMs);
-    } else if (owner === "panel" || tab.threads?.owner !== "panel") {
-      // AI 调 stop 不应关掉用户正在面板里看着的线程采样。
-      this.stopThreadSampling(tab);
-    }
-    this.emitState();
+    setThreadSamplingImpl(this.perfHost(), tabId, enabled, options);
   }
 
-  /**
-   * Rearms the timer that releases an AI-owned sampler after a quiet period.
-   *
-   * One helper because three callers mean the same thing: "an agent is here,
-   * keep the counters running for a while". The panel's sampler never gets this
-   * timer — it is stopped by its tab being hidden, and an agent must not be
-   * able to kill it.
-   */
   private armAiIdleTimer(tabId: string, idleMs: number): void {
-    const tab = this.findTab(tabId);
-    if (!tab?.perf || tab.perf.owner !== "ai") return;
-    if (tab.perf.aiIdleTimer) clearTimeout(tab.perf.aiIdleTimer);
-    tab.perf.aiIdleTimer = setTimeout(() => {
-      const record = this.findTab(tabId);
-      if (record?.perf?.owner === "ai") this.stopPerfSampling(record);
-    }, Math.max(0, idleMs));
-    tab.perf.aiIdleTimer.unref?.();
+    armAiIdleTimerImpl(this.perfHost(), tabId, idleMs);
   }
 
-  /**
-   * Notes that an AI tool touched this page, and keeps its sampler alive.
-   *
-   * This is the piece that makes the sampled window honest. Every AI page
-   * operation — a click, a fill, an evaluate — calls this on the way in, so the
-   * sampler covers the operation's cost, not just the reads before and after
-   * it. Without it, "click, then ask how the click went" sampled nothing
-   * during the click and reported an idle page: the exact failure this window
-   * exists to prevent.
-   *
-   * Fire-and-forget on purpose: starting the sampler costs one `Performance.enable`
-   * round trip and must not delay the tool call that triggered it. A panel-owned
-   * sampler is left alone — one page, one sampler, whoever owns it keeps it.
-   */
   noteAiActivity(tabId: string): void {
-    const tab = this.findTab(tabId);
-    if (!tab || tab.view?.webContents?.isDestroyed()) return;
-    if (tab.perf) {
-      this.armAiIdleTimer(tabId, this.perfAiIdleMs);
-      return;
-    }
-    void this.startPerfSampling(tab, "ai").then(() => {
-      this.armAiIdleTimer(tabId, this.perfAiIdleMs);
-    });
+    noteAiActivityImpl(this.perfHost(), tabId);
   }
 
-  /**
-   * Raw samples for an agent, trimmed to something a model can actually read.
-   *
-   * Starts the sampler if nobody is measuring, so a model that only wants the
-   * series does not have to call `measurePerformance` first and throw its
-   * numbers away. What it gets is the history as configured — the sampler has
-   * already trimmed it to one window, so a request never returns more than the
-   * chart is showing.
-   */
   async readPerfHistory(tabId: string, idleMs = this.perfAiIdleMs): Promise<PerfSample[]> {
-    const tab = this.requireTab(tabId);
-    if (!tab.perf) await this.startPerfSampling(tab, "ai");
-    const perf = this.findTab(tabId)?.perf;
-    if (!perf) throw new Error("这一页无法读取性能指标");
-    this.armAiIdleTimer(tabId, idleMs);
-    return perf.history;
+    return readPerfHistoryImpl(this.perfHost(), tabId, idleMs);
   }
 
-  /**
-   * Samples for a while and reports what the page did, as numbers an agent can
-   * act on.
-   *
-   * Why this exists at all: an agent asked "is this page slow" can already read
-   * the console and take screenshots, and neither answers it. It could call
-   * `evaluate_browser_page` with a `performance.now()` loop of its own, but that
-   * measures its own script rather than the page's rendering and GC work — the
-   * numbers would be worse than no numbers. CDP's `Performance.getMetrics` is
-   * the same source Chrome's own monitor reads, so the tool hands back facts
-   * with a known provenance instead of a home-grown approximation.
-   *
-   * The shape is two summaries, not a series. `metrics` covers **this call's
-   * observation interval only** — the samples that landed between this call
-   * starting and ending — so a load that ran for part of it is not diluted by
-   * idle samples from earlier. `recent.metrics` covers the whole buffer (the
-   * configured window, ~20s by default) for the trend question. `maxAt` is
-   * milliseconds from the start of its own window in either case, which pairs
-   * with the `at` timestamps of the console lines an agent already reads.
-   *
-   * Sampling itself runs while AI tools are active plus a short tail (see
-   * `noteAiActivity`); this call's interval is inside that span because the
-   * call itself keeps the sampler alive.
-   */
   async measurePerformance(
     tabId: string,
     options: { durationMs: number; idleMs: number },
-  ): Promise<{
-    tabId: string;
-    url: string;
-    title: string;
-    /** Wall clock of this call's observation interval. */
-    from: string;
-    to: string;
-    /** How long this call waited, as asked. */
-    durationMs: number;
-    /** The configured chart window, so a caller knows what the series holds. */
-    windowMs: number;
-    /** The configured sampling interval. */
-    intervalMs: number;
-    /** Samples in this call's observation interval. */
-    samples: number;
-    /** Statistics over this call's observation interval. */
-    metrics: Record<PerfMetric, PerfMetricSummary>;
-    /** Statistics over the whole buffer, newest window last. */
-    recent: {
-      from: string;
-      to: string;
-      samples: number;
-      metrics: Record<PerfMetric, PerfMetricSummary>;
-    };
-  }> {
-    const tab = this.requireTab(tabId);
-    const contents = tab.view?.webContents;
-    if (!contents || contents.isDestroyed()) throw new Error("页面已关闭");
-    /*
-     * Take over only when nothing is sampling.
-     *
-     * The panel owns its sampler while its tab is showing, and restarting it
-     * here would wipe the history a person is watching — an agent read must not
-     * blank someone's chart. Sharing the running sampler is also what makes the
-     * numbers agree: one reader, one series.
-     */
-    if (!tab.perf) await this.startPerfSampling(tab, "ai");
-    const perf = tab.perf;
-    if (!perf) {
-      // `Performance.enable` failed: the page refuses to be measured.
-      throw new Error("这一页无法读取性能指标");
-    }
-    // The idle release must not fire while this call is waiting out its window.
-    if (perf.owner === "ai" && perf.aiIdleTimer) {
-      clearTimeout(perf.aiIdleTimer);
-      delete perf.aiIdleTimer;
-    }
-    const startedAt = Date.now();
-    // This call's interval, on the sample clock: everything at or after this
-    // `t` landed between this call starting and finishing. That is the window
-    // the caller asked to observe — nothing older dilutes it.
-    const windowStartT = Math.max(0, startedAt - perf.startedAt);
-    await new Promise((done) => setTimeout(done, Math.max(0, options.durationMs)));
-    // Re-read: the page may have closed, or the panel may have taken over while
-    // this call was waiting out its window.
-    const live = this.findTab(tabId)?.perf;
-    if (!live) throw new Error("采样在测量期间被停止");
-    /*
-     * 两端都截断，才是「本次调用观测到的区间」。
-     *
-     * 上界原来漏了：采样器在整个等待期间照常写入，而 `observed` 只按
-     * `t >= windowStartT` 过滤，于是等待结束后到读 `history` 之间落进的样本
-     * 也被算进来，`metrics.maxAt` 能超过调用方要的 `durationMs`。实测在
-     * `durationMs: 1600` 下出现过 1394 与 1202 两个峰值时刻——它们还在窗口内，
-     * 但同一段代码允许更靠后的样本混进来，这让「本次区间」这个说法不成立。
-     */
-    const windowEndT = Math.max(0, Date.now() - perf.startedAt);
-    const observed = live.history.filter(
-      (sample) => sample.t >= windowStartT && sample.t <= windowEndT,
-    );
-    const newest = observed[observed.length - 1];
-    const oldestObserved = observed[0];
-    const all = live.history;
-    const oldestAll = all[0];
-    /*
-     * Keep sampling for a quiet period, then let go.
-     *
-     * An agent's next call usually follows an action, and the action's cost
-     * happens *between* calls. Sampling only inside the call would miss exactly
-     * what the agent wanted to measure. The pin is bounded either way: this
-     * timer releases it, and the panel taking over releases it immediately.
-     */
-    if (live.owner === "ai") {
-      if (live.aiIdleTimer) clearTimeout(live.aiIdleTimer);
-      live.aiIdleTimer = setTimeout(() => {
-        const record = this.findTab(tabId);
-        if (record?.perf?.owner === "ai") this.stopPerfSampling(record);
-      }, Math.max(0, options.idleMs));
-      live.aiIdleTimer.unref?.();
-    }
-    return {
-      tabId: tab.id,
-      url: tab.url,
-      title: tab.title,
-      from: new Date(live.startedAt + (oldestObserved?.t ?? windowStartT)).toISOString(),
-      to: new Date(live.startedAt + (newest?.t ?? windowStartT)).toISOString(),
-      durationMs: Date.now() - startedAt,
-      windowMs: this.perfConfig.windowMs,
-      intervalMs: this.perfConfig.intervalMs,
-      samples: observed.length,
-      metrics: perfWindowSummary(observed, windowStartT),
-      recent: {
-        from: new Date(live.startedAt + (oldestAll?.t ?? 0)).toISOString(),
-        to: new Date(
-          live.startedAt + (all[all.length - 1]?.t ?? oldestAll?.t ?? 0),
-        ).toISOString(),
-        samples: all.length,
-        metrics: perfWindowSummary(all, oldestAll?.t ?? 0),
-      },
-    };
+  ): Promise<PerfMeasureResult> {
+    return measurePerformanceImpl(this.perfHost(), tabId, options);
   }
 
   private applyZoom(tab: TabRecord, percent: number): void {
     const contents = tab.view.webContents;
     if (contents.isDestroyed()) return;
-    // A fixed viewport owns the zoom factor: it *is* the fit scale that keeps
-    // the CSS viewport at the requested size. The percent is remembered on the
-    // tab (`zoomOverride`) so leaving viewport mode restores it.
     if (this.viewportOf(tab)) {
       contents.setZoomFactor(tab.viewportScale ?? 1);
       return;
     }
-    // `setZoomFactor` is per webContents and survives navigations within the
-    // page, which is what a browser tab does. It does not leak to other pages:
-    // each page has its own contents.
     contents.setZoomFactor(Math.min(2, Math.max(0.5, percent / 100)));
   }
 
-  /**
-   * Opens a DevTools panel docked beside the page, inside its own cell.
-   *
-   * The panel is a `WebContentsView` this manager owns and places; the tools are
-   * pointed at it with `setDevToolsWebContents`. Electron's `mode: "right"` is
-   * not usable here: under `titleBarOverlay` on Windows it opens a separate
-   * window instead of docking (measured), and there is no way to dock tools into
-   * a cell of an app-owned stage either way.
-   *
-   * A panel is per page and survives until it or the page is closed. Opening one
-   * that already exists only brings it back to the dock — it is never rebuilt,
-   * so console history survives toggling.
-   */
   async openDevTools(tabId: string): Promise<void> {
-    const tab = this.requireTab(tabId);
-    const contents = tab.view.webContents;
-    if (contents.isDestroyed()) return;
-    // A frozen page must not be inspected before its script is running again:
-    // the first evaluate from the panel would otherwise never return.
-    this.wakeTab(tabId);
-    if (tab.devtools) {
-      this.placeDevTools(tab);
-      this.emitState();
-      return;
-    }
-    /*
-     * Prime the language before the real front-end exists.
-     *
-     * The preference lives in the `devtools://` session's localStorage, so it
-     * has to be written by some front-end document. Doing that in the view that
-     * will host the tools was the obvious shortcut and it broke the panel: the
-     * front-end initialised once without a host, and `setDevToolsWebContents`
-     * afterwards left it a shell — toolbar and tabs drawn, Elements empty.
-     * A throwaway view writes the same storage without ever initialising the
-     * front-end that is about to be attached.
-     */
-    await this.primeDevToolsLanguage(contents);
-    // The page may have been closed while the priming document loaded.
-    if (!this.tabs.includes(tab) || contents.isDestroyed()) return;
-    /*
-     * The panel gets its own session and no preload of ours.
-     *
-     * The front-end needs the `devtools://` scheme to resolve, which the page's
-     * identity partition would refuse; it also must not inherit the app's
-     * preload, since it is not our page. Background throttling is off because
-     * the panel's content area is one large tiled layer: throttled, the tiles
-     * stop rasterising while the chrome keeps its last frame, which reads as a
-     * panel with a black middle.
-     */
-    const view = new WebContentsView({
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        backgroundThrottling: false,
-      },
-    });
-    view.setBackgroundColor("#101317");
-    /*
-     * DevTools gets an explicit default cursor too.
-     *
-     * A touch page hides the system pointer while it is under it; DevTools is a
-     * separate native surface and its own `auto` subtree can keep the last
-     * cursor Chromium applied when the pointer crosses the split. A concrete
-     * default on its root makes the crossing hand the arrow back. Controls that
-     * name their own cursor (links, resize handles) still win.
-     */
-    view.webContents.on("did-finish-load", () => {
-      void view.webContents
-        .insertCSS("html, body { cursor: default; }", { cssOrigin: "user" })
-        .catch(() => undefined);
-    });
-    const generation = (tab.devtoolsGeneration ?? 0) + 1;
-    tab.devtoolsGeneration = generation;
-    tab.devtools = { view, width: EMBEDDED_DEVTOOLS_DEFAULT, generation };
-    this.host?.contentView.addChildView(view);
-    /*
-     * The panel owns its rectangle *before* the tools move in.
-     *
-     * `setDevToolsWebContents` points the front-end at a target while it is
-     * still about to load. Given a 0×0 host it starts inside a zero box, and no
-     * later resize brings the content layer back: the toolbar draws, Elements
-     * stays empty and `DevToolsHost` is never created — a dock that looks alive
-     * and inspects nothing. Measured on Electron 45 by reordering these two
-     * calls and nothing else.
-     */
-    this.placeDevTools(tab, true);
-    contents.setDevToolsWebContents(view.webContents);
-    contents.openDevTools({ mode: "detach" });
-    this.watchDevToolsKeys(tab);
-    this.emitState();
-  }
-
-  /**
-   * Puts the DevTools language preference in place before the visible panel
-   * opens. The write itself lives in `devtools-language.ts`: it needs a real,
-   * host-bound front-end, so it runs in a throwaway view rather than in the one
-   * that becomes the panel.
-   */
-  private async primeDevToolsLanguage(contents: WebContents): Promise<void> {
-    if (this.devtoolsLanguagePrimed) return;
-    const host = this.host;
-    if (!host || host.isDestroyed()) return;
-    const language = app.getLocale().toLowerCase().startsWith("zh") ? "zh" : "en";
-    if (await primeDevToolsFrontendLanguage({ host, contents, language })) {
-      this.devtoolsLanguagePrimed = true;
-    }
-  }
-
-  /**
-   * F12 / Ctrl+Shift+I while the focus sits inside the panel.
-   *
-   * The page's handler never sees those keys then, and without this the panel
-   * would be a one-way door from the keyboard.
-   *
-   * keyDown only, and no auto-repeat: `before-input-event` fires twice for one
-   * physical press (down and up), and this closes the panel on the first — so
-   * acting on both would immediately reopen it. Same rule as every other
-   * handler of this event in the app.
-   */
-  private watchDevToolsKeys(tab: TabRecord): void {
-    const contents = tab.devtools?.view.webContents;
-    if (!contents) return;
-    contents.on("before-input-event", (event, input) => {
-      if (input.type !== "keyDown" || input.isAutoRepeat) return;
-      const key = input.key.toLowerCase();
-      const modifier = process.platform === "darwin" ? input.meta : input.control;
-      if (key === "f12" || (modifier && input.shift && key === "i")) {
-        event.preventDefault();
-        if (this.findTab(tab.id)) this.closeDevTools(tab.id);
-      }
-    });
+    return openDevToolsImpl(this.devtoolsHost(), tabId);
   }
 
   closeDevTools(tabId: string): void {
-    const tab = this.requireTab(tabId);
-    this.dropDevTools(tab);
-    this.applyLayout();
-    this.emitState();
+    closeDevToolsImpl(this.devtoolsHost(), tabId);
   }
 
-  /** Tears the panel down: tools first, then the view that hosted them. */
   private dropDevTools(tab: TabRecord): void {
-    const devtools = tab.devtools;
-    if (!devtools) return;
-    delete tab.devtools;
-    if (tab.perf?.owner === "panel") this.stopPerfSampling(tab);
-    if (tab.threads?.owner === "panel") this.stopThreadSampling(tab);
-    // Closing a tab can arrive while the page's already going away, so every
-    // step here tolerates a dead surface: the panel still has to be released.
-    try {
-      const contents = tab.view?.webContents;
-      if (contents && !contents.isDestroyed()) contents.closeDevTools();
-    } catch {
-      // The page is gone; the panel below is what still needs tearing down.
-    }
-    try {
-      this.host?.contentView.removeChildView(devtools.view);
-    } catch {
-      // The window may be closing; the front-end is closed next either way.
-    }
-    if (!devtools.view.webContents.isDestroyed()) devtools.view.webContents.close();
+    dropDevToolsImpl(this.devtoolsHost(), tab);
   }
 
-  /**
-   * Lays the panel out beside its page, or parks it when the page is off stage.
-   *
-   * The page and the tools are both native surfaces, so the HTML handle can only
-   * be seen and grabbed in a real gap between them: the page gives up the right
-   * part of its cell minus half the grip, and the panel starts half a grip later.
-   * `applyLayout` has just written the page's full cell, so the two agree on the
-   * same rectangle.
-   *
-   * `forOpening` is set by the one caller that runs before the tools have
-   * loaded. It lets the panel fall back to the page's own rectangle when the
-   * layout has not decided a cell yet (the stage is reported but this tab has
-   * not been staged), because leaving the host at 0×0 there is permanent — see
-   * the note in `openDevTools`.
-   */
   private placeDevTools(tab: TabRecord, forOpening = false): void {
-    const devtools = tab.devtools;
-    const host = this.host;
-    if (!devtools || !host || host.isDestroyed()) return;
-    // A stage-covering menu is up: stay parked until the cover ends (see
-    // `setDevtoolsParked`), or the next layout pass would resurface the panel
-    // right through the menu.
-    if (this.devtoolsParked) {
-      this.parkDevTools(tab, true);
-      return;
-    }
-    let rect = this.cellOf(tab);
-    if (!rect && forOpening) {
-      const reported = tab.view.getBounds();
-      if (reported.width > 0 && reported.height > 0) {
-        const origin = this.stage ?? { x: 0, y: 0 };
-        rect = { ...reported, x: reported.x + origin.x, y: reported.y + origin.y };
-      }
-    }
-    if (!rect) {
-      // Off stage: keep the tools alive but out of sight, like any other page.
-      this.parkDevTools(tab);
-      return;
-    }
-    /*
-     * Split the *cell*, then fit the viewport into the area that is left.
-     *
-     * Splitting the page's already-fitted box looked equivalent and is not: a
-     * 393×852 device in a wide cell is fitted to a tall, narrow box, and taking
-     * 42% of *that* left the panel about 150px wide — one click on "iPhone 15"
-     * collapsed the very panel being used to pick it. The panel's width belongs
-     * to the cell, not to the page's aspect ratio.
-     *
-     * The page side still gets a freshly fitted rect (below), which is what the
-     * earlier fix was really about: the split area is not the page's bounds,
-     * the fit inside the split area is.
-     */
-    const left = this.splitWidth(rect, devtools.width);
-    this.fitPageBesidePanel(tab, rect, left);
-    /*
-     * Only the native front-end owns this rectangle, and only while it is the
-     * tab showing.
-     *
-     * `placeDevTools` runs on every layout pass — a resize of the page, a split
-     * drag, a re-stage. Writing the panel's bounds unconditionally brought the
-     * native view back over our own Device/Performance panel mid-drag, where
-     * being a native view it naturally painted on top of the HTML. The user saw
-     * "dragging the split teleports me back to DevTools".
-     */
-    if (tab.devtoolsTab) {
-      devtools.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-      return;
-    }
-    /*
-     * The panel gives up a band at its top for the app's own title strip.
-     *
-     * A native view cannot be covered by HTML, so the close button Edge and
-     * Chrome draw inside their tools has no place to live here — the strip is
-     * the area beside it instead. `EMBEDDED_DEVTOOLS_HEAD` is shared with the
-     * renderer, which draws into exactly this hole.
-     */
-    const panelTop = rect.y + EMBEDDED_DEVTOOLS_HEAD;
-    devtools.view.setBounds({
-      x: rect.x + left + EMBEDDED_DEVTOOLS_GRIP,
-      y: panelTop,
-      width: Math.max(1, rect.width - left - EMBEDDED_DEVTOOLS_GRIP),
-      height: Math.max(1, rect.height - EMBEDDED_DEVTOOLS_HEAD),
-    });
-    // A resize after the first paint has been observed to leave the panel's
-    // content area unpainted — the chrome draws, the DOM tree does not — until
-    // something asks for a repaint. The panel is resized on every layout pass,
-    // so this is not cosmetic here.
-    devtools.view.webContents.invalidate();
+    placeDevToolsImpl(this.devtoolsHost(), tab, forOpening);
   }
 
-  /**
-   * The width the page keeps when its panel is docked beside it.
-   *
-   * Shared by `placeDevTools` (which splits the cell) and `parkDevTools` (which
-   * hides the panel but must leave the page where it is), so the two can never
-   * disagree about where the split falls.
-   */
   private splitWidth(rect: StageRect, width: number): number {
-    const split = Math.round(rect.width * (1 - width));
-    return Math.max(1, split - Math.round(EMBEDDED_DEVTOOLS_GRIP / 2));
+    return splitWidthImpl(rect, width);
   }
 
-  /**
-   * Fits a page into the width left beside its panel.
-   *
-   * Shared by the docked and the parked states. `parkDevTools` used to write the
-   * raw split rectangle, which ignored a fixed viewport: opening any floating
-   * layer (the address bar's suggestions, a menu) parked the panel and grew the
-   * page to the split width while emulation still laid out at 390px. The page
-   * then sat at the top-left with the rest of its node empty, and the touch
-   * cursor covered that empty area too.
-   */
   private fitPageBesidePanel(tab: TabRecord, cell: StageRect, left: number): void {
-    const area = { ...cell, width: left };
-    const viewport = this.viewportOf(tab);
-    if (!viewport) {
-      delete tab.viewportScale;
-      delete tab.fitCell;
-      tab.view.setBounds(area);
-      return;
-    }
-    /*
-     * A fixed page keeps a margin of host space around it.
-     *
-     * The frame's resize handles sit just outside the page, but a handle that
-     * overlaps the guest loses the pointer (and its cursor) to the page — and
-     * under touch emulation the page paints a dot there. The margin is what
-     * makes the edge of the viewport draggable, instead of just looking like an
-     * edge. Adaptive pages have no frame, so they still fill their box.
-     */
-    const framed = {
-      x: area.x + EMBEDDED_PAGE_FRAME_GUTTER,
-      y: area.y + EMBEDDED_PAGE_FRAME_GUTTER,
-      width: Math.max(1, area.width - EMBEDDED_PAGE_FRAME_GUTTER * 2),
-      height: Math.max(1, area.height - EMBEDDED_PAGE_FRAME_GUTTER * 2),
-    };
-    const { rect, scale } = viewportFitRect(framed, viewport);
-    tab.viewportScale = scale;
-    tab.fitCell = framed;
-    tab.view.webContents.setZoomFactor(scale);
-    tab.view.setBounds(rect);
+    fitPageBesidePanelImpl(this.devtoolsHost(), tab, cell, left);
   }
 
-  /**
-   * Keeps a panel out of sight without tearing it down.
-   *
-   * `holdPage` keeps the page at its docked width instead of letting it grow
-   * back over the space the panel still owns. Without that, opening any floating
-   * layer (a menu, the downloads panel) made the page visibly jump wider and the
-   * panel blink out — which reads as "DevTools disappeared", not as "a menu
-   * opened". The panel is still hidden, because a native view cannot be covered
-   * by renderer HTML; what changes is that the layout holds still while it is.
-   */
   private parkDevTools(tab: TabRecord, holdPage = false): void {
-    const devtools = tab.devtools;
-    if (!devtools) return;
-    devtools.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    if (!holdPage) return;
-    const rect = this.cellOf(tab);
-    if (!rect) return;
-    this.fitPageBesidePanel(tab, rect, this.splitWidth(rect, devtools.width));
+    parkDevToolsImpl(this.devtoolsHost(), tab, holdPage);
   }
 
-  /**
-   * Steps every docked panel aside while a menu that reaches the stage is up.
-   *
-   * The panel is a native `WebContentsView`: it stacks over everything the
-   * renderer draws, so a dropdown opening across it is buried mid-list no
-   * matter what z-index the menu claims (the same physics that once required
-   * the page surface itself to yield). Parked panels come back with the next
-   * layout pass, which is why the flag is checked inside `placeDevTools`.
-   */
   setDevtoolsParked(parked: boolean): void {
-    if (this.devtoolsParked === parked) return;
-    this.devtoolsParked = parked;
-    for (const tab of this.tabs) {
-      if (!tab.devtools) continue;
-      // Holding the page at its docked width while parked is what makes the
-      // panel read as "stepped aside" rather than "vanished and took the split
-      // with it": the layer covers the panel's old spot while the page stays put.
-      if (parked) this.parkDevTools(tab, true);
-      else this.placeDevTools(tab);
-    }
+    setDevtoolsParkedImpl(this.devtoolsHost(), parked);
   }
 
-  /**
-   * The cell a page occupies right now, in window DIP; undefined when off stage.
-   *
-   * Mirrors the geometry `applyLayout` places pages into, so a docked panel lands
-   * on the same cell its page does — in a grid that is one cell, not the stage.
-   */
   private cellOf(tab: TabRecord): StageRect | undefined {
-    const stage = this.stage;
-    if (!stage) return undefined;
-    // A blank page draws nothing — the renderer owns that cell — so a panel must
-    // not split a rectangle the page does not occupy.
-    if (isBlankTab(tab)) return undefined;
-    const view = this.activeView();
-    if (!view) {
-      if (this.activeTabId !== tab.id) return undefined;
-      const active = this.activePageOf(tab.instanceId);
-      if (!active || active.id !== tab.id) return undefined;
-      return stage;
-    }
-    const slots = insetSlotRects(
-      embeddedSlotRects(view.layoutId, stage, view.slotRects),
-      stage,
-    );
-    const header = stageDrawsSlotHeaders(slots.length) ? EMBEDDED_SLOT_HEADER : 0;
-    for (let index = 0; index < slots.length; index += 1) {
-      const slot = slots[index];
-      if (!slot) continue;
-      if (this.pageForSlot(view, index)?.id !== tab.id) continue;
-      return embeddedViewRect(slot, header);
-    }
-    return undefined;
+    return cellOfImpl(this.devtoolsHost(), tab);
   }
 
-  /**
-   * Live drag of the docked split.
-   *
-   * The pointer spends most of the drag over one of the two native views, so the
-   * renderer cannot follow it there — HTML events stop at a native view's edge.
-   * The main process polls the cursor and re-splits on every move instead, and
-   * the drag ends from a mouse-up seen by either view (`input-event`) or by the
-   * renderer's own pointerup when the pointer is back over app chrome.
-   */
   beginDevToolsResize(tabId: string): void {
-    const tab = this.requireTab(tabId);
-    const host = this.host;
-    if (!tab.devtools || !host || host.isDestroyed()) return;
-    this.endDevToolsResize();
-    const rect = this.cellOf(tab);
-    if (!rect) return;
-    // Publishing on every poll tick runs the renderer's full reactive pass at
-    // 60 fps — clicks stop landing and the drag itself feels dead. Twelve
-    // frames a second is still visually live for the page, and the release
-    // below always publishes the exact landing spot.
-    let lastPublish = 0;
-    const move = (): void => {
-      const live = this.findTab(tabId);
-      if (!live?.devtools) {
-        this.endDevToolsResize();
-        return;
-      }
-      const cursor = screen.getCursorScreenPoint();
-      const content = host.getContentBounds();
-      // Cursor and window bounds are both in screen DIP, so the difference is
-      // the position inside the content area — the same space `cellOf` uses.
-      const localX = cursor.x - content.x;
-      const fraction = (rect.width - (localX - rect.x)) / rect.width;
-      const next = Math.min(EMBEDDED_DEVTOOLS_MAX, Math.max(EMBEDDED_DEVTOOLS_MIN, fraction));
-      if (Math.abs(next - live.devtools.width) < 0.001) return;
-      live.devtools.width = next;
-      this.placeDevTools(live);
-      // The panel is a native view, so placeDevTools moves it for real; the
-      // page is a renderer DOM node whose position follows the state (main's
-      // own setBounds only records). Without publishing here the page keeps its
-      // old width until mouse-up while the panel slides over it live.
-      const now = Date.now();
-      if (now - lastPublish >= 80) {
-        lastPublish = now;
-        this.emitState();
-      }
-    };
-    const timer = setInterval(move, 16);
-    const listeners: Array<{ contents: WebContents; handler: (event: ElectronEvent, input: InputEvent) => void }> = [];
-    for (const contents of [tab.view.webContents, tab.devtools.view.webContents]) {
-      // Only "did the pointer go up" matters here; the rest of the event is
-      // ignored, but the signature has to match so the listener can be removed.
-      const handler = (_event: ElectronEvent, input: InputEvent): void => {
-        if (input.type === "mouseUp") this.endDevToolsResize();
-      };
-      contents.on("input-event", handler);
-      listeners.push({ contents, handler });
-    }
-    this.devtoolsResize = { timer, listeners };
-    move();
+    beginDevToolsResizeImpl(this.devtoolsHost(), tabId);
   }
 
   endDevToolsResize(): void {
-    const session = this.devtoolsResize;
-    if (!session) return;
-    this.devtoolsResize = undefined;
-    clearInterval(session.timer);
-    for (const { contents, handler } of session.listeners) {
-      if (!contents.isDestroyed()) contents.removeListener("input-event", handler);
-    }
-    // One state push for the whole drag: the renderer's handle jumps to where
-    // the split actually landed.
-    this.emitState();
+    endDevToolsResizeImpl(this.devtoolsHost());
   }
 
-  /**
-   * Toggles DevTools for whichever page the user is looking at.
-   *
-   * Called when the key never reached a page — the focus sat on the app's own
-   * chrome — so "the focused page" is the one the stage is showing: the focused
-   * page of the view on stage, or the active flat tab.
-   */
   toggleDevToolsForFocusedPage(): void {
-    const view = this.activeView();
-    const tabId = view?.focusedTabId ?? this.activeTabId;
-    const tab = tabId ? this.findTab(tabId) : undefined;
-    if (!tab) return;
-    if (this.devtoolsOpen(tab)) this.closeDevTools(tab.id);
-    else this.openDevTools(tab.id);
+    toggleDevToolsForFocusedPageImpl(this.devtoolsHost());
   }
 
-  /** Per-slot label height, exported so the chrome and the manager agree. */
   static readonly slotHeaderHeight = EMBEDDED_SLOT_HEADER;
 
 }

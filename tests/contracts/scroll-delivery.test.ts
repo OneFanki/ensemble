@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readTreeSources } from "./_helpers";
 
 /**
  * 滚动必须等本轮滚轮真正送达页面，再读位移。
@@ -20,21 +19,23 @@ import { describe, expect, it } from "vitest";
  * 派发后等它就位再读。**等的是「输入到达」这个事实，不是猜一个时长**——
  * 所以这里既要求等待存在，也要求它不是靠 sleep 蒙的。
  */
-const BROWSER = readFileSync(
-  join(process.cwd(), "src", "main", "embedded", "browser.ts"),
-  "utf8",
-);
+const BROWSER = readTreeSources("src/main/embedded", [".ts"]);
 
-/** The `scrollAt`-driving method's body, from its signature to the closing brace. */
+/** The `scrollAt`-driving method's body, from its signature to the next exported function. */
 function scrollMethodBody(): string {
-  // 方法名可能是 scroll 或 scrollAt，取第一个包含 scroll 探针的那段。
+  // 方法名可能是 scroll / scrollImpl / scrollAt，取第一个包含 scroll 探针的那段。
   const start = BROWSER.indexOf("const collectProbe = (px: number, py: number) =>");
   expect(start, "滚动探针必须存在").toBeGreaterThan(-1);
-  // 从探针往前找方法签名起点，往后找到方法结束（下一个同类缩进的 private/async）。
-  const bodyStart = BROWSER.lastIndexOf("async scroll", start);
+  const bodyStart = Math.max(
+    BROWSER.lastIndexOf("async function scroll", start),
+    BROWSER.lastIndexOf("async scroll", start),
+  );
   expect(bodyStart, "必须能定位到滚动方法").toBeGreaterThan(-1);
-  const tail = BROWSER.indexOf("\n  private async waitForScrollToSettle", start);
-  expect(tail, "滚动方法之后应紧跟 waitForScrollToSettle").toBeGreaterThan(start);
+  const nextFn = BROWSER.indexOf("\nexport async function ", start);
+  const nextMethod = BROWSER.indexOf("\n  private async waitForScrollToSettle", start);
+  const tail =
+    nextFn > start && (nextMethod < 0 || nextFn < nextMethod) ? nextFn : nextMethod;
+  expect(tail, "必须能定位到滚动方法结尾").toBeGreaterThan(start);
   return BROWSER.slice(bodyStart, tail);
 }
 

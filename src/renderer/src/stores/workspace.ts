@@ -722,6 +722,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     return run("flow", () => window.ensemble.runFlow(toPlain(input)));
   }
 
+  async function exportFlowPlaywright(flowId: string) {
+    return run("flow", () => window.ensemble.exportFlowPlaywright(flowId));
+  }
+
   /** Changes the stored preset of one view without opening its dialog. */
   async function setViewLayout(viewId: string, layoutId: LayoutId) {
     return run("view", () => window.ensemble.setViewLayout(viewId, layoutId));
@@ -1175,6 +1179,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     deleteBookmarkFolder,
     moveBookmarkFolder,
     runFlow,
+    exportFlowPlaywright,
     setViewLayout,
     setViewSlots,
     saveLayoutPreset,

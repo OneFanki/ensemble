@@ -900,6 +900,9 @@ export interface PasswordOwner {
   id: string;
 }
 
+/** How the MCP endpoint advertises tools on `tools/list`. */
+export type McpToolDiscovery = "progressive" | "full";
+
 /** Settings for the local MCP endpoint AI clients connect to. */
 export interface McpSettings {
   enabled: boolean;
@@ -910,6 +913,12 @@ export interface McpSettings {
   allowWrite: boolean;
   allowRun: boolean;
   allowDelete: boolean;
+  /**
+   * `progressive` advertises compact discovery/dispatch meta-tools with a one-line
+   * catalog so AI clients read full schemas on demand; `full` advertises every
+   * tool schema upfront.
+   */
+  toolDiscovery: McpToolDiscovery;
   /**
    * How the AI may act in pages that belong to a profile rather than an account.
    *
@@ -944,6 +953,7 @@ export interface McpStatus {
   allowWrite: boolean;
   allowRun: boolean;
   allowDelete: boolean;
+  toolDiscovery: McpToolDiscovery;
   aiMode: "allowlist" | "denylist" | "allow-all" | "deny-all";
   aiOrigins: string[];
   /**
@@ -955,6 +965,8 @@ export interface McpStatus {
    */
   aiSessionOrigins: string[];
   toolCount: number;
+  /** Tools advertised on `tools/list` in the active discovery mode. */
+  advertisedToolCount: number;
   /** Last bind error, if the port could not be used. */
   error?: string;
 }
@@ -993,6 +1005,7 @@ export interface McpPatch {
   allowWrite?: boolean;
   allowRun?: boolean;
   allowDelete?: boolean;
+  toolDiscovery?: McpToolDiscovery;
   /** Which policy the stored origin list is read under. */
   aiMode?: "allowlist" | "denylist" | "allow-all" | "deny-all";
   /** Adds or removes one entry of the stored origin list. */

@@ -110,6 +110,7 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 | `detach_identity_credentials` | write | — | 无。已经是独立账号时无变化 | 解除引用后的账号 |
 | `create_view` / `update_view` / `create_layout_preset` / `copy_view_to_site` | write | — | 无。`update_view` 改名称、成员、布局或槽位分配，只传要改的字段 | 视图或预设 |
 | `save_flow` / `save_bookmark` | write | — | 无。`save_flow` 的步骤值截断（同 `list_flows`）、超 60 步截到 60 并标 `stepsTruncated`；步骤动作 29 种，按用途分六组（导航 / 交互 / 读取 / 编排 / 环境 / 逃生口），每个已封装的页面操作都有同名步骤，只有封装动作表达不了时才用 `cdp`。`save_bookmark` 的 `url` 必填（改名时也带当前地址），返回 `hasFavicon` 而非图标内容 | 保存后的对象 |
+| `export_flow_playwright` | read | — | 只读导出，不触碰页面也不含明文密码；敏感参数与登录步骤统一转为读取环境变量 | `{ flowId, flowName, suggestedFilename, code, envVars }` |
 | `export_identities` / `import_identities` / `preview_identities` | write / write / read | — | `export_identities` 只有传 `passphrase` 才带密码；返回值永不含明文 | 文件路径与数量 / 合并结果 / 预演结果 |
 | `delete_flow` / `delete_bookmark` / `delete_identity` / `delete_view` / `delete_site` | danger | — | 必须 `confirm: true`。`delete_site` 连带其下全部账号、视图与凭据 | `{ ok: true, deleted: id }` |
 
@@ -186,6 +187,7 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 | `fill_browser_login` | run | 是 | 密码留在主进程，跨域页面拒绝。失败不报错：`reason` 是原因码，`note` 用一句话说明原因与下一步 | `{ ok, submitted, missingFields }` 或 `{ ok: false, reason, note }` |
 | `run_flow` | run | 是 | 给 `tabId` 就在那个页面里跑；否则新开一个标签页（默认用该站点第一个账号，登录表单会自动填充）并在返回里给出它的 `tabId`。步骤失败即停并说明原因；`read` 步骤遇到密码框直接失败，凭据不进流程变量（变量会随返回带出）。`timeoutMs` 默认 120000、上限 600000，由调用方指定——慢操作必须显式给大一点。`wait` 步骤会被流程剩余预算截断，超时时报的是「流程超过 N 秒」而不是「条件没满足」。上一步留下的弹窗会在下一步之前拦下并点名内容（要应答就排一个 `dialog` 步骤）；`click` 打开了弹窗只记在 detail 里、不判失败。`script` 步骤在 vm 里编排动作原语（不含 login/cdp），整段受同一个预算约束，到点报「脚本超时」 | `{ flowId, tabId, identityId?, run }`；`run` 是每步结果与变量，用了原始 CDP 时多一个 `rawCdp` 列表，超过两次附带 `note` |
 | `evaluate_browser_page` | run | 是 | `timeoutMs` 默认 30000、上限 300000。超时返回 `{ timedOut: true, stillRunning: true }`，不是 `isError`。返回值超过 64KB 时拒绝返回（`isError` 说明缩法）——先在表达式里聚合或分页，再取小结果 | 表达式的值，或超时结构 |
+| `run_browser_script` | run | 是 | 在沙箱里运行一段 Playwright 风格的异步脚本（内置 `page` 与 `expect` 门面、`step` 与 `vars`），一次调用串联多步交互与断言。`timeoutMs` 默认 30000、上限 300000；返回值超过 64KB 拒绝返回 | `{ ok, tabId, result?, detail?, vars, durationMs }` |
 | `cancel_browser_script` | run | 是 | 发 `Runtime.terminateExecution`。只能打断正在执行的代码；停在 Promise 上的脚本之后仍会继续 | `{ ok, note }` |
 | `add_browser_init_script` | run | 是 | **对当前文档不生效**，从下一次导航起生效。脚本随标签页存在 | `{ ok, scriptId, affects: "next-navigation" }` |
 | `remove_browser_init_script` | run | 是 | 下一次导航起不再执行；当前文档里已经跑过的那次不受影响。撤销的是页面级的注册，不是工作区数据，所以不叫 `delete_*` | `{ ok: true }` |
@@ -243,12 +245,21 @@ schema 未声明的参数，报错列出字段名；`hasText` / `hasNotText` / `
 **边界。** 脚本不跨标签页、不跨重启；标签页关闭即消失。它执行在不挂 preload、开启
 sandbox 的被测页面里，因此拿不到任何主进程能力——和 `evaluate` 是同等的权限，不是更高。
 
-## 4. 没有提供的能力
+## 4. 渐进式工具发现（Progressive MCP）
+
+MCP 端点默认以 **渐进式模式（`toolDiscovery: "progressive"`）** 运行：
+
+- `tools/list` 仅对外广播 2 个紧凑入口工具：`describe_tools`（其描述附带全部分组的一句话工具速览，类似 Skills 摘要索引）与 `call_tool`（按名称委派调用任意业务工具）。
+- 模型在会话启动时无需为 70+ 个完整 JSON Schema 支付上万 token；需要某个工具时再通过 `describe_tools({ names: [...] })` 或 `describe_tools({ query: "..." })` 按需拉取完整说明与参数 schema，随后通过 `call_tool` 调用。
+- `call_tool` 与直调复用同一条权限档位（`read/write/run/danger`）、参数校验、站点来源审批闸门、静音与审计脱敏管线。即使在渐进式模式下，直接以规范名调用业务工具同样兼容。
+- 需要由客户端对单个工具分别授权或展示全量列表时，可在设置页「AI 接入」切换为 **完整列表（`toolDiscovery: "full"`）**。
+
+## 5. 没有提供的能力
 
 `docs/engineering/embedded-browser-capability-baseline.md` 列着与 Playwright 系工具面的
 对照，以及每一项当前是「有 / 部分 / 缺」。那份文档是需求基线，这里不重复维护同一份清单。
 
-## 5. 进上下文的文本都要省
+## 6. 进上下文的文本都要省
 
 工具描述与 `SERVER_INSTRUCTIONS` 会被拼进**每一个**会话的上下文，一次会话读一次、
 每个模型都要为它付 token。所以这里的写法有一条固定判据：

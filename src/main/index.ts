@@ -26,6 +26,7 @@ import {
 import { MessageStore } from "@core/messages";
 import { AiActivityStore } from "@core/ai-activity";
 import { APPROVAL_TIMEOUT_MS, ApprovalCoordinator } from "./approval";
+import { exportFlowPlaywrightWithDialog } from "./ipc/flow-export";
 import { WorkspaceService } from "@core/service";
 import { downloadUpdateAsset } from "@core/update/download";
 import { buildWindowsInstallScript, updateFileName } from "@core/update/install";
@@ -3508,6 +3509,9 @@ function registerIpc(workspace: WorkspaceService): void {
         run,
       };
     },
+  );
+  handle(IPC.flowExportPlaywright, (flowId: string) =>
+    exportFlowPlaywrightWithDialog(workspace, String(flowId ?? ""), mainWindow),
   );
 
   handle(IPC.layoutPresetSave, (draft: LayoutPresetDraft) => {

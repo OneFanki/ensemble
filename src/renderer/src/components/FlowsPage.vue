@@ -2,7 +2,7 @@
 import type { Flow, FlowParam, FlowStep } from "@shared/flows";
 import { FLOW_TEXT_FIELDS, summarizeStep } from "@shared/flows";
 import type { Identity, Site } from "@shared/types";
-import { ListChecks, Pencil, Play, Plus, Search, Trash2 } from "lucide-vue-next";
+import { Download, ListChecks, Pencil, Play, Plus, Search, Trash2 } from "lucide-vue-next";
 import { computed, nextTick, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import FlowEditorDialog from "./FlowEditorDialog.vue";
@@ -218,6 +218,12 @@ async function removeFlow(flow: Flow) {
   await store.deleteFlow(flow.id);
 }
 
+async function exportPlaywright(flow: Flow) {
+  const outcome = await store.exportFlowPlaywright(flow.id);
+  if (!outcome || outcome.canceled || !outcome.path) return;
+  store.notify(t("app.flowExportPlaywrightDone", { path: outcome.path }), "success");
+}
+
 /* --------------------------------------------------------------- editor -- */
 
 const editorError = ref("");
@@ -341,6 +347,9 @@ async function saveDraft(draft: {
                 <Play :size="11" />
                 {{ $t("app.flowRun") }}
               </AppButton>
+              <IconButton :ariaLabel="$t('app.flowExportPlaywright')" @click="exportPlaywright(selected)">
+                <Download :size="12" />
+              </IconButton>
               <IconButton :ariaLabel="$t('app.edit')" @click="openEditor(selected)">
                 <Pencil :size="12" />
               </IconButton>

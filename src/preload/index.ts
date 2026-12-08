@@ -48,6 +48,7 @@ const api: EnsembleApi = {
   saveFlow: (draft) => ipcRenderer.invoke(IPC.flowSave, draft),
   deleteFlow: (id) => ipcRenderer.invoke(IPC.flowDelete, id),
   runFlow: (input) => ipcRenderer.invoke(IPC.flowRun, input),
+  exportFlowPlaywright: (flowId) => ipcRenderer.invoke(IPC.flowExportPlaywright, flowId),
   saveBookmark: (draft) => ipcRenderer.invoke(IPC.bookmarkSave, draft),
   setBookmarkFavicon: (id, favicon) => ipcRenderer.invoke(IPC.bookmarkFavicon, id, favicon),
   deleteBookmark: (id) => ipcRenderer.invoke(IPC.bookmarkDelete, id),

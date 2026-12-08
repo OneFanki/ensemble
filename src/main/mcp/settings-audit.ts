@@ -16,67 +16,7 @@ export const DEFAULT_PORT = 47_821;
  * retry ladder and then reported the port as busy.
  */
 export const DEV_DEFAULT_PORT = 47_822;
-const MAX_BODY_BYTES = 1_000_000;
-const AUDIT_FILE = "mcp-audit.log";
-/**
- * Retry ladder for a busy port, in milliseconds.
- *
- * EADDRINUSE is what an upgrade or a quick restart looks like from here: the
- * previous instance is still releasing the socket. A single failed bind used to
- * leave the endpoint dead until the user toggled it or restarted the app, so a
- * busy port now gets ~9 seconds of patience instead of one attempt.
- */
-const BIND_RETRY_DELAYS_MS = [300, 600, 1_200, 2_400, 4_800];
 
-/**
- * What an MCP client is told about this server at `initialize`.
- *
- * The spec has exactly one field for "what is this endpoint", and it is read
- * once per session — a client that connects with only the endpoint config in
- * hand learns the product from here or not at all. Tool descriptions answer
- * "what does this verb do"; this answers "which verb do I want, and what is the
- * thing I am driving".
- *
- * Deliberately short. It is prepended to every session's context, so every
- * sentence must earn its place: the workflow (workspace → site → identity →
- * view), the three rules a model gets wrong when left to guess (which browser
- * surface does the work, how a signed-in page is opened without hand filling a
- * login form, and that a worked-out sequence belongs in a flow rather than being
- * repeated by hand), and where to look when unsure.
- */
-const SERVER_INSTRUCTIONS = [
-  "Ensemble (同台) is a local multi-identity browser workbench for testing permission systems.",
-  "It stores sites, accounts (tool names say \"identity\"; each has its own sign-in state), views,",
-  "flows, and an embedded browser an AI can drive. Nothing leaves this machine.",
-  "",
-  "Order: create_site → create_identity → open_browser_tab, then drive that page with the browser",
-  "tools. They take tabId; omitted means the page you opened most recently — never one the user is",
-  "looking at. To show someone a page, or check a real browser, call launch_external_browser;",
-  "those windows cannot be driven (close with stop_external_browser), so page work happens in the",
-  "embedded browser.",
-  "",
-  "Signing in: do not hand-fill a login form; the account may already be stored.",
-  "open_browser_tab resolves the account by itself — identityId, else the first stored account of",
-  "the site matching the URL's origin (then siteId); a throw-away clean session when nothing matches.",
-  "resolve_browser_target shows which accounts a URL maps to first.",
-  "",
-  "Browser rules:",
-  "- Pages the user opened in the default identity reject AI input until they allow that origin;",
-  "  reads, screenshots and tab switching always work.",
-  "- Locate by label or text before CSS; call read_browser_page first.",
-  "- Use wait_browser_condition instead of sleeping.",
-  "- Credentials are write-only over MCP; no tool returns one.",
-  "- Close a tab opened for a one-off look as soon as you are done — unused pages are clutter the",
-  "  user must clean up. Keep one only if later turns still need it.",
-  "",
-  "Save what you worked out as a flow, without being asked: steps you ran on more than one page",
-  "or account, or expect to run again, belong in save_flow rather than being repeated by hand.",
-  "Declare varying parts as params ({{name}} in steps) so one flow answers a different question",
-  "each run; note each step, and check list_flows first — updating beats a near-duplicate. Use",
-  "`cdp` or `script` only when no same-named step fits.",
-  "",
-  "When unsure which tool fits, call get_workspace_summary or the list_* tools.",
-].join("\n");
 export function defaultMcpSettings(port: number = DEFAULT_PORT): McpSettings {
   return {
     enabled: false,
@@ -85,6 +25,7 @@ export function defaultMcpSettings(port: number = DEFAULT_PORT): McpSettings {
     allowWrite: true,
     allowRun: true,
     allowDelete: false,
+    toolDiscovery: "progressive",
     // Nothing is authorized up front: a profile page is the user's own
     // signed-in browsing, so it stays read-only until they say otherwise.
     aiMode: "allowlist",
@@ -135,6 +76,7 @@ export function loadMcpSettings(path: string, defaultPort: number = DEFAULT_PORT
     allowWrite: raw.allowWrite !== false,
     allowRun: raw.allowRun !== false,
     allowDelete: raw.allowDelete === true,
+    toolDiscovery: raw.toolDiscovery === "full" ? "full" : "progressive",
     // Repaired to http(s) origins only: the list is compared against `URL.origin`,
     // so a malformed entry would never match and would look like a granted
     // permission that silently does nothing.
@@ -230,6 +172,11 @@ export function describeToolAction(tool: string, args: Record<string, unknown>):
       const expression = typeof args["expression"] === "string" ? args["expression"] : "";
       const preview = expression.replace(/\s+/g, " ").trim().slice(0, 80);
       return preview ? `执行脚本：${preview}` : "在页面里执行脚本";
+    }
+    case "run_browser_script": {
+      const script = typeof args["script"] === "string" ? args["script"] : "";
+      const preview = script.replace(/\s+/g, " ").trim().slice(0, 80);
+      return preview ? `执行 Playwright 风格脚本：${preview}` : "执行 Playwright 风格脚本";
     }
     case "run_flow":
       return named(args["flowName"]) ? `运行流程「${named(args["flowName"])}」` : "运行流程";

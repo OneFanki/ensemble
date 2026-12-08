@@ -1370,6 +1370,28 @@ async function submitMaster() {
               <AppButton @click="updatePort">{{ $t("app.mcpApplyPort") }}</AppButton>
             </SettingRow>
 
+            <SettingRow :label="$t('app.mcpToolDiscovery')">
+              <div class="seg-group">
+                <button
+                  type="button"
+                  class="seg"
+                  :class="{ on: mcp?.toolDiscovery !== 'full' }"
+                  @click="refreshMcp({ toolDiscovery: 'progressive' })"
+                >
+                  {{ $t("app.mcpDiscoveryProgressive") }}
+                </button>
+                <button
+                  type="button"
+                  class="seg"
+                  :class="{ on: mcp?.toolDiscovery === 'full' }"
+                  @click="refreshMcp({ toolDiscovery: 'full' })"
+                >
+                  {{ $t("app.mcpDiscoveryFull") }}
+                </button>
+              </div>
+            </SettingRow>
+            <p class="fineprint">{{ $t("app.mcpToolDiscoveryNote") }}</p>
+
             <SettingRow :label="$t('app.mcpPermissions')">
               <div class="perm-row">
                 <Checkbox

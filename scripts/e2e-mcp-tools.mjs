@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { freePort, waitForDebugPort } from "./lib/e2e-ports.mjs";
+import { electronPlatformArgs, resolveElectronBinary } from "./lib/e2e-electron.mjs";
 import { GUIDE_SEEN } from "./lib/guide-version.mjs";
 
 const PAGE_PORT = await freePort();
@@ -138,13 +139,10 @@ writeFileSync(
   { mode: 0o600 },
 );
 
-const electron =
-  process.platform === "win32"
-    ? resolve("node_modules/electron/dist/electron.exe")
-    : resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+const electron = resolveElectronBinary();
 const app = spawn(
   electron,
-  [".", `--user-data-dir=${userData}`, `--remote-debugging-port=0`],
+  [".", ...electronPlatformArgs(), `--user-data-dir=${userData}`, `--remote-debugging-port=0`],
   { env: { ...process.env, ENSEMBLE_HEADLESS: "1" }, stdio: ["ignore", "pipe", "pipe"] },
 );
 let appLog = "";
@@ -633,7 +631,8 @@ try {
   }).then(() => ({ refused: false }), (error) => ({ refused: true, message: String(error) }));
   record("launch_external_browser refuses two targets at once", refused.refused === true, refused);
   record("the refusal names the conflict", /只能给一个/.test(refused.message ?? ""), refused);
-  // 旧的三个名字不再对外广播，但照常可调用：内置路径的行为原样保留。
+  // 默认渐进式模式下 tools/list 只广播 describe_tools 与 call_tool，
+  // 且 describe_tools 速览里只列 launch_external_browser，不列已退居兼容别名的旧名字。
   const listed = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
@@ -641,20 +640,25 @@ try {
   })
     .then((response) => response.json())
     .catch(() => undefined);
-  const advertisedNames = Array.isArray(listed?.result?.tools)
-    ? listed.result.tools.map((item) => item.name)
-    : [];
-  record("tools/list answers", advertisedNames.length > 0, advertisedNames.length);
+  const advertisedTools = Array.isArray(listed?.result?.tools) ? listed.result.tools : [];
+  const advertisedNames = advertisedTools.map((item) => item.name);
+  record(
+    "tools/list answers in progressive mode",
+    advertisedNames.includes("describe_tools") && advertisedNames.includes("call_tool"),
+    advertisedNames,
+  );
+  const catalog = await call("describe_tools", {});
+  const catalogNames = Array.isArray(catalog?.tools) ? catalog.tools.map((item) => item.name) : [];
   for (const legacy of ["launch_view", "launch_identity", "launch_clean_session"]) {
     record(
       `${legacy} is no longer advertised`,
-      advertisedNames.length > 0 && !advertisedNames.includes(legacy),
-      advertisedNames.filter((name) => name.startsWith("launch_")),
+      catalogNames.length > 0 && !catalogNames.includes(legacy),
+      catalogNames.filter((name) => name.startsWith("launch_")),
     );
   }
   record(
     "launch_external_browser is the one advertised launch tool",
-    advertisedNames.includes("launch_external_browser"),
+    catalogNames.includes("launch_external_browser"),
   );
   await tool("launch_view", { viewId }, (v) => typeof v === "object");
   await tool("launch_identity", { identityId }, (v) => typeof v === "object" && v.tabId);

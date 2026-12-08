@@ -4,6 +4,11 @@ import { FLOWS_LIST_MAX, bookmarkSummary, flowSummary } from "../settings-audit"
 
 import { type ToolContext, type ToolDefinition } from "../types";
 
+import {
+  exportFlowToPlaywright,
+  playwrightEnvVars,
+  playwrightSpecFilename,
+} from "@core/flows/playwright-export";
 import { clampFlowTimeout, FLOW_ACTIONS, FLOW_TIMEOUT_DEFAULT_MS, FLOW_TIMEOUT_MAX_MS, resolveParams, WAIT_CONDITIONS } from "@shared/flows";
 
 export function bookmarksFlowsTools(ctx: ToolContext): ToolDefinition[] {
@@ -143,6 +148,30 @@ export function bookmarksFlowsTools(ctx: ToolContext): ToolDefinition[] {
         const flowId = String(args["flowId"] ?? "");
         service.deleteFlow(flowId);
         return { ok: true, deleted: flowId };
+      },
+    },
+    {
+      name: "export_flow_playwright",
+      description:
+        "把已保存的流程导出为可直接在标准 Playwright Test 中运行的 .spec.ts 脚本源码。不包含任何明文密码，敏感参数与登录步骤统一改为读取环境变量，可直接落盘进仓库或 CI 执行。",
+      kind: "read",
+      argumentAliases: { id: "flowId" },
+      inputSchema: object({ flowId: string("流程 id") }, ["flowId"]),
+      run: (args) => {
+        const flowId = String(args["flowId"] ?? "");
+        const flow = service.snapshot().flows.find((item) => item.id === flowId);
+        if (!flow) throw new Error(`流程不存在：${flowId}`);
+        const site = service.findSite(flow.siteId);
+        const code = exportFlowToPlaywright(flow, {
+          ...(site ? { baseUrl: site.baseUrl, siteName: site.name } : {}),
+        });
+        return {
+          flowId: flow.id,
+          flowName: flow.name,
+          suggestedFilename: playwrightSpecFilename(flow.name),
+          code,
+          envVars: playwrightEnvVars(flow),
+        };
       },
     },
     {

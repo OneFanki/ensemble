@@ -118,6 +118,8 @@ export const IPC = {
   flowDelete: "flow:delete",
   /** Runs a saved flow against a tab and reports every step's outcome. */
   flowRun: "flow:run",
+  /** Exports a saved flow as a standalone Playwright .spec.ts test file. */
+  flowExportPlaywright: "flow:export-playwright",
   /** Adds or renames a plain bookmark (a name and an address, no site). */
   bookmarkSave: "bookmark:save",
   /** Stores the icon a page already showed, so the grid needs no fetch. */
@@ -525,6 +527,12 @@ export interface EnsembleApi {
     params?: Record<string, string>;
     tabId?: string;
   }): Promise<FlowRunOutcome>;
+  /** Saves a flow as a standalone Playwright .spec.ts file via a native save dialog. */
+  exportFlowPlaywright(flowId: string): Promise<{
+    canceled: boolean;
+    path?: string;
+    envVars?: string[];
+  }>;
   /** Records the site's current address as trusted. */
   acceptSiteOrigin(siteId: string): Promise<void>;
   /** Takes the pending address-change notice, if a fill was blocked by one. */

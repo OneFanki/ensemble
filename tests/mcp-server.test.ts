@@ -363,6 +363,7 @@ describe("MCP tools", () => {
   });
 
   it("advertises the same per-account fields in the batch tool as in the single one", async () => {
+    await server.update({ toolDiscovery: "full" });
     const { json } = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/list" });
     const tools = json.result.tools as Array<{
       name: string;
@@ -519,6 +520,7 @@ describe("MCP tools", () => {
 
     // The name alone must not fork the launch path: no extra confirmation field
     // exists, because guessing risk from a name was both unreliable and advisory.
+    await server.update({ toolDiscovery: "full" });
     const tools = (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json.result.tools;
     const advertised = tools.find((item: { name: string }) => item.name === "launch_external_browser");
     expect(advertised.inputSchema.properties).not.toHaveProperty("confirmProduction");
@@ -671,6 +673,7 @@ describe("launch：外部浏览器工具族与旧名字的兼容别名", () => {
   }
 
   it("对外只广播 launch_external_browser，它的入参里没有 external 开关", async () => {
+    await server.update({ toolDiscovery: "full" });
     const tools = (
       await rpc({ jsonrpc: "2.0", id: 3, method: "tools/list" })
     ).json.result.tools as Array<{

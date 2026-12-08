@@ -151,6 +151,8 @@ export const messages = {
       flowStepHeight: "高度（CSS 像素）",
       flowStepExpression: "页面内 JS 表达式",
       flowRun: "运行",
+      flowExportPlaywright: "导出 Playwright 脚本 (.spec.ts)",
+      flowExportPlaywrightDone: "已导出 Playwright 脚本：{path}",
       flowRunning: "运行中…",
       flowRunTitle: "运行流程",
       flowRunParams: "填写参数",
@@ -774,6 +776,11 @@ export const messages = {
       mcpAllowRun: "允许启动与停止窗口",
       mcpAllowDelete: "允许删除",
       mcpPermissionNote: "删除默认关闭；打开后 AI 只需传 confirm 就可能删掉站点、账号或视图。",
+      mcpToolDiscovery: "工具发现模式",
+      mcpDiscoveryProgressive: "渐进式",
+      mcpDiscoveryFull: "完整列表",
+      mcpToolDiscoveryNote:
+        "渐进式仅向 AI 暴露工具速览与按需查阅入口，可大幅节省上下文；需要客户端逐项列举工具时可切回完整列表。",
       mcpAiOrigins: "AI 在默认身份页面上的操作范围",
       mcpAiOriginsEmpty: "还没有添加任何地址",
       mcpAiOriginsNote:
@@ -1366,6 +1373,8 @@ export const messages = {
       flowStepHeight: "Height (CSS pixels)",
       flowStepExpression: "In-page JS expression",
       flowRun: "Run",
+      flowExportPlaywright: "Export Playwright (.spec.ts)",
+      flowExportPlaywrightDone: "Exported Playwright script: {path}",
       flowRunning: "Running…",
       flowRunTitle: "Run flow",
       flowRunParams: "Parameters",
@@ -2012,6 +2021,11 @@ export const messages = {
       mcpAllowDelete: "Delete",
       mcpPermissionNote:
         "Delete is off by default; once enabled the AI only has to pass confirm to remove a site, account or view.",
+      mcpToolDiscovery: "Tool discovery",
+      mcpDiscoveryProgressive: "Progressive",
+      mcpDiscoveryFull: "Full list",
+      mcpToolDiscoveryNote:
+        "Progressive mode exposes a compact tool catalog and loads full schemas on demand to save context tokens. Switch to Full list if your client needs every tool listed upfront.",
       mcpAiOrigins: "What the AI may do on default-identity pages",
       mcpAiOriginsEmpty: "No addresses added yet",
       mcpAiOriginsNote:

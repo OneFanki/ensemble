@@ -3,11 +3,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname } from "node:path";
 import type { WorkspaceService } from "@core/service";
 import { suggestNames } from "@core/util/name-suggestions";
-import { joinUrl } from "@core/util/url";
 import { AI_DAILY_MODES, aiWriteDenial, aiWriteDenialMessage, type AiDailyMode, type AiPageContext, type AiWriteDenial } from "@shared/ai-policy";
 import type { Flow } from "@shared/flows";
-import { identityDraftSchema } from "@shared/schemas";
-import type { AiActivityDetail, AiApprovalDecision, AiApprovalOutcome, Identity, IdentityDraft, McpSettings, McpStatus, SettingsPatch, Site, View } from "@shared/types";
+import type { AiActivityDetail, AiApprovalDecision, AiApprovalOutcome, McpSettings, McpStatus, McpToolDiscovery, SettingsPatch } from "@shared/types";
+import { createToolContext } from "./tool-context";
+import {
+  PROGRESSIVE_CALL_TOOL,
+  PROGRESSIVE_DESCRIBE_TOOL,
+  buildProgressiveToolList,
+  describeProgressiveTools,
+  type McpToolListEntry,
+} from "./progressive";
 import { bookmarksFlowsTools } from "./tools/bookmarks-flows";
 import { browserActionsTools } from "./tools/browser-actions";
 import { browserInspectTools } from "./tools/browser-inspect";
@@ -225,6 +231,8 @@ export class McpServer {
 
   status(): McpStatus {
     const port = this.boundPort() ?? this.settings.port;
+    const allTools = this.fullToolList();
+    const advertised = this.advertisedToolList();
     return {
       enabled: this.settings.enabled,
       running: this.running,
@@ -235,10 +243,12 @@ export class McpServer {
       allowWrite: this.settings.allowWrite,
       allowRun: this.settings.allowRun,
       allowDelete: this.settings.allowDelete,
+      toolDiscovery: this.settings.toolDiscovery,
       aiMode: this.settings.aiMode,
       aiOrigins: [...this.settings.aiOrigins],
       aiSessionOrigins: [...this.sessionGrants],
-      toolCount: this.toolList().length,
+      toolCount: allTools.length,
+      advertisedToolCount: advertised.length,
       ...(this.lastError ? { error: this.lastError } : {}),
     };
   }
@@ -249,6 +259,7 @@ export class McpServer {
     allowWrite?: boolean;
     allowRun?: boolean;
     allowDelete?: boolean;
+    toolDiscovery?: McpToolDiscovery;
     /** Which policy the stored origin list is read under. */
     aiMode?: "allowlist" | "denylist" | "allow-all" | "deny-all";
     /** Adds or removes one origin from the stored list. */
@@ -262,6 +273,12 @@ export class McpServer {
     if (patch.allowWrite !== undefined) next.allowWrite = patch.allowWrite;
     if (patch.allowRun !== undefined) next.allowRun = patch.allowRun;
     if (patch.allowDelete !== undefined) next.allowDelete = patch.allowDelete;
+    if (patch.toolDiscovery !== undefined) {
+      if (patch.toolDiscovery !== "progressive" && patch.toolDiscovery !== "full") {
+        throw new Error("未知的 MCP 工具发现模式");
+      }
+      next.toolDiscovery = patch.toolDiscovery;
+    }
     if (patch.aiMode !== undefined) {
       if (!AI_DAILY_MODES.includes(patch.aiMode)) throw new Error("未知的 AI 权限策略");
       // The list is deliberately untouched here. A user who switches to "allow
@@ -511,7 +528,7 @@ export class McpServer {
           send(200, { jsonrpc: "2.0", id, result: {} });
           return;
         case "tools/list":
-          send(200, { jsonrpc: "2.0", id, result: { tools: this.toolList() } });
+          send(200, { jsonrpc: "2.0", id, result: { tools: this.advertisedToolList() } });
           return;
         case "resources/list":
           send(200, { jsonrpc: "2.0", id, result: { resources: [] } });
@@ -524,184 +541,55 @@ export class McpServer {
             name?: string;
             arguments?: Record<string, unknown>;
           };
-          const tool = this.tools().find((item) => item.name === params.name);
-          if (!tool) {
-            /*
-             * 名字没对上不是死路：调用方凭印象写出的名字往往只差一点。把最相近
-             * 的几个摆出来，下一次调用就对得上；只说「没有这个工具」，调用方
-             * 只能回去把整份工具列表再读一遍。只在对外广播的名字里找——隐藏的
-             * 兼容别名不会被「建议」出来。
-             */
-            const close = suggestNames(
-              String(params.name ?? ""),
-              this.toolList().map((item) => item.name),
-            );
-            const hint =
-              close.length > 0 ? `。没有这个名字的工具；你是不是想调用：${close.join(" / ")}` : "";
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32602, message: `unknown tool: ${params.name ?? ""}${hint}` },
-            });
-            return;
-          }
-          const gate = this.gate(tool);
-          if (gate) {
-            this.audit(tool.name, params.arguments, false, gate);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              result: { content: [{ type: "text", text: gate }], isError: true },
-            });
-            return;
-          }
-          // 别名先换成规范名：之后的校验、闸门与工具本身只认规范名。
-          const canonical = canonicalArguments(tool, params.arguments ?? {});
-          if (canonical.conflict) {
-            this.audit(tool.name, params.arguments, false, canonical.conflict);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32602, message: canonical.conflict },
-            });
-            return;
-          }
-          const normalized = tool.normalizeArguments
-            ? tool.normalizeArguments(canonical.args)
-            : canonical.args;
-          if (typeof normalized === "string") {
-            this.audit(tool.name, canonical.args, false, normalized);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32602, message: normalized },
-            });
-            return;
-          }
-          const args = normalized;
-          const missing = this.missingArguments(tool, args);
-          if (missing.length > 0) {
-            // Validated here rather than inside each tool: a tool that silently
-            // ran with an empty selector would click whatever happened to be
-            // first on the page, which is worse than a protocol error.
-            const messageText = `缺少必填参数：${missing.join(", ")}`;
-            this.audit(tool.name, args, false, messageText);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32602, message: messageText },
-            });
-            return;
-          }
-          const unknown = this.unknownArguments(tool, args);
-          if (unknown.length > 0) {
-            const declared = Object.keys(
-              (tool.inputSchema["properties"] ?? {}) as Record<string, unknown>,
-            );
-            const messageText = unknownArgumentsMessage(
-              unknown,
-              suggestionsFor(unknown, [...declared, ...Object.keys(tool.argumentAliases ?? {})]),
-            );
-            this.audit(tool.name, args, false, messageText);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32602, message: messageText },
-            });
-            return;
-          }
-          // The origin gate sits here rather than inside each tool so a new
-          // input tool cannot forget it: it only has to declare `inputTarget`.
-          const origin = this.originGate(tool, args);
-          const verdict = origin ? await this.resolveOriginGate(tool, origin, args) : {};
-          if (verdict.refusal) {
-            const page = this.notePageAction(tool, args, false, false, verdict.approval, verdict.refusal);
-            this.audit(tool.name, args, false, verdict.refusal, page);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              result: { content: [{ type: "text", text: verdict.refusal }], isError: true },
-            });
-            return;
-          }
-          try {
-            /*
-             * An AI page operation silences only a page that is making sound
-             * right now, and only for the duration of the action.
-             *
-             * `muteForAi` leaves pages that have never been audible completely
-             * alone — a mute nobody could hear would just plant a muted state
-             * the tab strip would show. Whatever it does mute is tagged, and
-             * the `finally` below lifts exactly that mute when the action
-             * ends, so the page's sound state comes out as it went in. The
-             * explicit mute tool is exempt: auto-muting before an unmute
-             * would undo the call it is about to make. Applying this after the
-             * approval decision means a refused call does not silence
-             * anything.
-             */
-            let aiMutedPageId: string | undefined;
-            try {
-              const pageId = tool.pageTarget?.(args) ?? tool.inputTarget?.(args);
-              if (pageId && tool.name !== "set_browser_muted") {
-                this.options.embedded?.muteForAi?.(pageId);
-                aiMutedPageId = pageId;
-              }
-              // Any AI page activity keeps that page's performance sampler
-              // alive, so the cost of the operation itself lands in the
-              // window the agent will read afterwards. A refused call never
-              // reaches here: nothing happened, nothing to sample.
-              if (pageId) this.options.embedded?.noteAiActivity?.(pageId);
-            } catch {
-              // A tab lookup that fails must not turn the tool call into a failure.
-            }
-            let output: unknown;
-            try {
-              output = await tool.run(args);
-            } finally {
-              // Runs on failure too: a timed-out read must not leave the page
-              // silent behind it. Pages the mute never touched restore as
-              // no-ops.
-              if (aiMutedPageId) this.options.embedded?.restoreAfterAi?.(aiMutedPageId);
-            }
-            const page = this.notePageAction(
-              tool,
-              args,
-              true,
-              true,
-              verdict.approval,
-              undefined,
-              output,
-            );
-            this.audit(
-              tool.name,
-              this.auditArgs(args, output),
-              true,
-              undefined,
-              page,
-            );
-            // The client sees the same result minus storage internals. The
-            // default profile's partition literally contains "clean", and a
-            // model reading it has no way to know that is a legacy name.
-            const clientOutput = withoutPartition(output);
+          const calledName = typeof params.name === "string" ? params.name : "";
+          const calledArgs =
+            typeof params.arguments === "object" && params.arguments !== null
+              ? params.arguments
+              : {};
+          if (calledName === PROGRESSIVE_DESCRIBE_TOOL) {
+            const described = describeProgressiveTools(this.tools(), calledArgs);
+            this.audit(PROGRESSIVE_DESCRIBE_TOOL, calledArgs, true);
             send(200, {
               jsonrpc: "2.0",
               id,
               result: {
-                content: tool.content
-                  ? tool.content(clientOutput)
-                  : [{ type: "text", text: JSON.stringify(clientOutput ?? null, null, 2) }],
+                content: [{ type: "text", text: JSON.stringify(described, null, 2) }],
               },
             });
-          } catch (error) {
-            const messageText = (error as Error).message || "tool failed";
-            const page = this.notePageAction(tool, args, false, true);
-            this.audit(tool.name, args, false, messageText, page);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              result: { content: [{ type: "text", text: messageText }], isError: true },
-            });
+            return;
           }
+          if (calledName === PROGRESSIVE_CALL_TOOL) {
+            const failParam = (messageText: string) => {
+              this.audit(PROGRESSIVE_CALL_TOOL, calledArgs, false, messageText);
+              send(200, { jsonrpc: "2.0", id, error: { code: -32602, message: messageText } });
+            };
+            const targetName =
+              typeof calledArgs["name"] === "string" ? calledArgs["name"].trim() : "";
+            if (!targetName) {
+              failParam("缺少必填参数：name");
+              return;
+            }
+            if (targetName === PROGRESSIVE_CALL_TOOL || targetName === PROGRESSIVE_DESCRIBE_TOOL) {
+              failParam(`call_tool 不能嵌套调用 ${targetName}`);
+              return;
+            }
+            const rawInner = calledArgs["arguments"];
+            if (
+              rawInner !== undefined &&
+              (typeof rawInner !== "object" || rawInner === null || Array.isArray(rawInner))
+            ) {
+              failParam("arguments 必须是对象");
+              return;
+            }
+            await this.dispatchToolCall(
+              targetName,
+              (rawInner as Record<string, unknown> | undefined) ?? {},
+              id,
+              send,
+            );
+            return;
+          }
+          await this.dispatchToolCall(calledName, calledArgs, id, send);
           return;
         }
         default:
@@ -716,6 +604,167 @@ export class McpServer {
         jsonrpc: "2.0",
         id,
         error: { code: -32603, message: (error as Error).message },
+      });
+    }
+  }
+
+  /**
+   * 统一执行单个工具调用：直调与渐进式 `call_tool` 共用同一条权限、参数校验、
+   * 来源审批、静音与审计脱敏管线。
+   */
+  private async dispatchToolCall(
+    name: string,
+    rawArgs: Record<string, unknown>,
+    id: number | string | null,
+    send: (status: number, body?: unknown, headers?: Record<string, string>) => void,
+  ): Promise<void> {
+    const tool = this.tools().find((item) => item.name === name);
+    if (!tool) {
+      /*
+       * 名字没对上不是死路：调用方凭印象写出的名字往往只差一点。把最相近
+       * 的几个摆出来，下一次调用就对得上；只说「没有这个工具」，调用方
+       * 只能回去把整份工具列表再读一遍。只在对外广播的名字里找——隐藏的
+       * 兼容别名不会被「建议」出来。
+       */
+      const close = suggestNames(
+        name,
+        this.fullToolList().map((item) => item.name),
+      );
+      const hint =
+        close.length > 0 ? `。没有这个名字的工具；你是不是想调用：${close.join(" / ")}` : "";
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: `unknown tool: ${name}${hint}` },
+      });
+      return;
+    }
+    const gate = this.gate(tool);
+    if (gate) {
+      this.audit(tool.name, rawArgs, false, gate);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: gate }], isError: true },
+      });
+      return;
+    }
+    // 别名先换成规范名：之后的校验、闸门与工具本身只认规范名。
+    const canonical = canonicalArguments(tool, rawArgs);
+    if (canonical.conflict) {
+      this.audit(tool.name, rawArgs, false, canonical.conflict);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: canonical.conflict },
+      });
+      return;
+    }
+    const normalized = tool.normalizeArguments
+      ? tool.normalizeArguments(canonical.args)
+      : canonical.args;
+    if (typeof normalized === "string") {
+      this.audit(tool.name, canonical.args, false, normalized);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: normalized },
+      });
+      return;
+    }
+    const args = normalized;
+    const missing = this.missingArguments(tool, args);
+    if (missing.length > 0) {
+      const messageText = `缺少必填参数：${missing.join(", ")}`;
+      this.audit(tool.name, args, false, messageText);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: messageText },
+      });
+      return;
+    }
+    const unknown = this.unknownArguments(tool, args);
+    if (unknown.length > 0) {
+      const declared = Object.keys(
+        (tool.inputSchema["properties"] ?? {}) as Record<string, unknown>,
+      );
+      const messageText = unknownArgumentsMessage(
+        unknown,
+        suggestionsFor(unknown, [...declared, ...Object.keys(tool.argumentAliases ?? {})]),
+      );
+      this.audit(tool.name, args, false, messageText);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: messageText },
+      });
+      return;
+    }
+    const origin = this.originGate(tool, args);
+    const verdict = origin ? await this.resolveOriginGate(tool, origin, args) : {};
+    if (verdict.refusal) {
+      const page = this.notePageAction(tool, args, false, false, verdict.approval, verdict.refusal);
+      this.audit(tool.name, args, false, verdict.refusal, page);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: verdict.refusal }], isError: true },
+      });
+      return;
+    }
+    try {
+      let aiMutedPageId: string | undefined;
+      try {
+        const pageId = tool.pageTarget?.(args) ?? tool.inputTarget?.(args);
+        if (pageId && tool.name !== "set_browser_muted") {
+          this.options.embedded?.muteForAi?.(pageId);
+          aiMutedPageId = pageId;
+        }
+        if (pageId) this.options.embedded?.noteAiActivity?.(pageId);
+      } catch {
+        // A tab lookup that fails must not turn the tool call into a failure.
+      }
+      let output: unknown;
+      try {
+        output = await tool.run(args);
+      } finally {
+        if (aiMutedPageId) this.options.embedded?.restoreAfterAi?.(aiMutedPageId);
+      }
+      const page = this.notePageAction(
+        tool,
+        args,
+        true,
+        true,
+        verdict.approval,
+        undefined,
+        output,
+      );
+      this.audit(
+        tool.name,
+        this.auditArgs(args, output),
+        true,
+        undefined,
+        page,
+      );
+      const clientOutput = withoutPartition(output);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: tool.content
+            ? tool.content(clientOutput)
+            : [{ type: "text", text: JSON.stringify(clientOutput ?? null, null, 2) }],
+        },
+      });
+    } catch (error) {
+      const messageText = (error as Error).message || "tool failed";
+      const page = this.notePageAction(tool, args, false, true);
+      this.audit(tool.name, args, false, messageText, page);
+      send(200, {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: messageText }], isError: true },
       });
     }
   }
@@ -896,6 +945,7 @@ export class McpServer {
       case "fill_browser_login":
         return { actionKey: "app.aiApprovalActionFillLogin" };
       case "evaluate_browser_page":
+      case "run_browser_script":
         return { actionKey: "app.aiApprovalActionEvaluate" };
       case "run_flow":
         return {
@@ -1121,11 +1171,7 @@ export class McpServer {
     return { origin, tabId };
   }
 
-  private toolList(): Array<{
-    name: string;
-    description: string;
-    inputSchema: Record<string, unknown>;
-  }> {
+  private fullToolList(): McpToolListEntry[] {
     return this.tools()
       .filter((tool) => !tool.hidden)
       .map((tool) => ({
@@ -1133,6 +1179,13 @@ export class McpServer {
         description: tool.description,
         inputSchema: tool.inputSchema,
       }));
+  }
+
+  private advertisedToolList(): McpToolListEntry[] {
+    if (this.settings.toolDiscovery === "progressive") {
+      return buildProgressiveToolList(this.tools());
+    }
+    return this.fullToolList();
   }
 
   /**
@@ -1164,162 +1217,11 @@ export class McpServer {
     return [...current, ...legacyAliases(current, (name, args) => this.runNamed(name, args))];
   }
 
-  /**
-   * The context the tool factory modules share.
-   *
-   * These are the closures that used to live at the top of `tools()`; they
-   * keep reading `this.options` so the factories stay free of any reference
-   * to the server class.
-   */
   private toolContext(): ToolContext {
-    const service = this.options.service;
-
-    const siteSummary = (site: Site) => ({
-      id: site.id,
-      name: site.name,
-      baseUrl: site.baseUrl,
-      loginPath: site.loginPath,
-      ...(site.authCheckPath ? { authCheckPath: site.authCheckPath } : {}),
-      ...(site.authCheckSignedOut ? { authCheckSignedOut: site.authCheckSignedOut } : {}),
-      // Both the explicit override and what it resolves to: a client asking
-      // "will this site submit after filling" needs the answer, while one that
-      // wants to change it needs to know whether a site-level value exists.
-      ...(site.autoSubmit === undefined ? {} : { autoSubmit: site.autoSubmit }),
-      autoSubmitEffective: service.effectiveAutoSubmit(site),
-      // The origin the password was last used with; a different current origin
-      // means filling will ask for confirmation first.
-      lastOrigin: site.lastOrigin ?? null,
-      // Existence only, the counterpart of `hasPassword` on an identity. Without
-      // it a client sees `passwordMode: "inherit"` and cannot tell whether the
-      // site actually holds a default — the dead end where autofill fails and
-      // every visible field looks fine.
-      defaultPasswordSet: Boolean(service.snapshot().credentials.site[site.id]),
-      identityCount: service.snapshot().identities.filter((identity) => identity.siteId === site.id)
-        .length,
-      viewCount: service.snapshot().views.filter((view) => view.siteId === site.id).length,
-    });
-
-    const identitySummary = (identity: Identity) => ({
-      id: identity.id,
-      siteId: identity.siteId,
-      name: identity.name,
-      username: identity.username,
-      role: identity.role,
-      color: identity.color,
-      engineId: identity.engineId ?? null,
-      startPath: identity.startPath ?? null,
-      passwordMode: identity.passwordMode,
-      credentialFrom: identity.credentialFrom ?? null,
-      hasPassword: Boolean(service.snapshot().credentials.identity[identity.id]),
-      extraFields: identity.extraFields ?? [],
-      note: identity.note ?? null,
-    });
-
-    const viewSummary = (view: View) => ({
-      id: view.id,
-      siteId: view.siteId,
-      name: view.name,
-      identityIds: view.identityIds,
-      layoutId: view.layoutId,
-      slotAssignments: view.slotAssignments,
-      paths: view.paths,
-    });
-
-    const findSite = (id: unknown): Site => {
-      const site = service.snapshot().sites.find((item) => item.id === id);
-      if (!site) throw new Error(`站点不存在：${String(id)}`);
-      return site;
-    };
-    const findIdentity = (id: unknown): Identity => {
-      const identity = service.snapshot().identities.find((item) => item.id === id);
-      if (!identity) throw new Error(`账号不存在：${String(id)}`);
-      return identity;
-    };
-    const findView = (id: unknown): View => {
-      const view = service.snapshot().views.find((item) => item.id === id);
-      if (!view) throw new Error(`视图不存在：${String(id)}`);
-      return view;
-    };
-    /**
-     * `launch_*` 的 external 开关，只认真正的布尔值。把 "true"、1 这类值静默
-     * 当成内置路径，调用方会以为开的是外部窗口。
-     */
-    const wantsExternal = (args: Record<string, unknown>): boolean => {
-      const value = args["external"];
-      if (value !== undefined && typeof value !== "boolean") {
-        throw new Error("external 必须是布尔值");
-      }
-      return value === true;
-    };
-
-    // launch_* 默认落内置表面，与 browserTools 的浏览器工具共用同一条访问路径。
-    const surface = () => this.embeddedSurface();
-    /**
-     * 账号在内置表面的起始地址：账号自己的起始路径优先，退回站点登录路径。
-     * 与主进程内置浏览器打开账号页的推导保持一致，保证 launch_identity 与
-     * 界面上点账号卡片落在同一个页面。
-     */
-    const embeddedIdentityStartUrl = (identity: Identity): string | undefined => {
-      const site = identity.siteId
-        ? service.snapshot().sites.find((item) => item.id === identity.siteId)
-        : undefined;
-      if (!site) return undefined;
-      try {
-        return joinUrl(site.baseUrl, identity.startPath || site.loginPath || "/");
-      } catch {
-        return undefined;
-      }
-    };
-
-    const requireConfirm = (args: Record<string, unknown>, field = "confirm"): void => {
-      if (args[field] !== true) {
-        throw new Error(`这是破坏性操作，必须显式传 ${field}: true 才会执行。请先与用户确认。`);
-      }
-    };
-
-    const identityDraftFrom = (siteId: string, item: Record<string, unknown>): IdentityDraft => {
-      // An explicit credentialFrom wins over `password`: a reference reuses the
-      // source identity's credentials, so a password here would be contradictory.
-      const credentialFrom =
-        typeof item["credentialFrom"] === "string" && item["credentialFrom"]
-          ? item["credentialFrom"]
-          : undefined;
-      const draft: IdentityDraft = {
-        siteId,
-        name: String(item["name"] ?? ""),
-        username: String(item["username"] ?? ""),
-        role: typeof item["role"] === "string" ? item["role"] : "member",
-        color: (item["color"] as IdentityDraft["color"]) ?? "slate",
-        passwordMode: credentialFrom ? "reference" : item["password"] ? "custom" : "inherit",
-        ...(credentialFrom ? { credentialFrom } : {}),
-        startPath: typeof item["startPath"] === "string" ? item["startPath"] : "/",
-        ...(typeof item["engineId"] === "string" ? { engineId: item["engineId"] } : {}),
-        ...(Array.isArray(item["extraFields"])
-          ? { extraFields: item["extraFields"] as IdentityDraft["extraFields"] }
-          : {}),
-        ...(typeof item["note"] === "string" ? { note: item["note"] } : {}),
-      };
-      return identityDraftSchema.parse(draft);
-    };
-    const tabId = (args: Record<string, unknown>): string =>
-      surface().defaultTabId(
-        typeof args["tabId"] === "string" && args["tabId"] ? args["tabId"] : undefined,
-      );
-    return {
-      service,
+    return createToolContext({
+      service: this.options.service,
       embedded: this.options.embedded,
-      surface,
-      tabId,
-      siteSummary,
-      identitySummary,
-      viewSummary,
-      findSite,
-      findIdentity,
-      findView,
-      wantsExternal,
-      embeddedIdentityStartUrl,
-      requireConfirm,
-      identityDraftFrom,
+      surface: () => this.embeddedSurface(),
       browserOverview: () => this.browserOverview(),
       aiPolicyArgs: () => this.aiPolicyArgs(),
       runNamed: (name, args) => this.runNamed(name, args),
@@ -1328,7 +1230,7 @@ export class McpServer {
       previewAccounts: this.options.previewAccounts,
       createFlowTab: this.options.createFlowTab,
       updateSettings: this.options.updateSettings,
-    };
+    });
   }
 
   /**

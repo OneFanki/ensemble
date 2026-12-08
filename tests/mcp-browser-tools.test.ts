@@ -428,6 +428,7 @@ describe("browser tools are advertised", () => {
 
   it("lists the full browser tool set", async () => {
     await startServer(fakeSurface());
+    await server.update({ toolDiscovery: "full" });
     const { json } = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const names = json.result.tools.map((tool: { name: string }) => tool.name);
     for (const expected of [
@@ -456,6 +457,7 @@ describe("browser tools are advertised", () => {
 
   it("never exposes a tool that returns a password", async () => {
     await startServer(fakeSurface());
+    await server.update({ toolDiscovery: "full" });
     const { json } = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const names: string[] = json.result.tools.map((tool: { name: string }) => tool.name);
     expect(names.some((name) => /(get|read|copy|reveal)_(password|secret)/i.test(name))).toBe(

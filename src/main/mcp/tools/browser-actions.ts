@@ -332,6 +332,85 @@ export function browserActionsTools(ctx: ToolContext): ToolDefinition[] {
       },
     },
     {
+      name: "run_browser_script",
+      description:
+        "在标签页里运行一段 Playwright 风格的异步脚本，一次调用完成多步定位、点击、填写、等待与断言，大幅减少多轮工具往返。脚本沙箱内置 page（goto/goBack/goForward/reload/url/title/locator/getByLabel/getByText/getByRole/getByPlaceholder/getByTestId/keyboard/mouse/waitForSelector/waitForURL/waitForLoadState/waitForResponse/evaluate/screenshot）与 expect（toHaveURL/toHaveTitle/toBeVisible/toBeHidden/toHaveText/toContainText/toHaveValue/toHaveAttribute/toBeTruthy 等及 .not），也可使用 step 与 vars。返回值上限 64KB；timeoutMs 默认 30000，上限 300000。",
+      kind: "run",
+      inputSchema: object(
+        {
+          tabId: tabIdProp(),
+          script: string("要执行的异步脚本源码，可直接使用 await page... 与 await expect(...) 并 return 结果"),
+          vars: {
+            type: "object",
+            description: "传给脚本的初始变量表（键值均为字符串），脚本内通过 vars 与 params 访问",
+            additionalProperties: { type: "string" },
+          },
+          timeoutMs: integer("整段脚本的预算（毫秒），默认 30000，最大 300000"),
+        },
+        ["script"],
+      ),
+      inputTarget: (args) => tabId(args),
+      run: async (args) => {
+        const targetTab = tabId(args);
+        const script = String(args["script"] ?? "");
+        const rawTimeout = Number(args["timeoutMs"]);
+        const timeoutMs =
+          Number.isFinite(rawTimeout) && rawTimeout > 0
+            ? Math.min(Math.max(Math.trunc(rawTimeout), 1_000), 300_000)
+            : 30_000;
+        const rawVars = args["vars"];
+        const vars =
+          typeof rawVars === "object" && rawVars !== null && !Array.isArray(rawVars)
+            ? Object.fromEntries(
+                Object.entries(rawVars as Record<string, unknown>).map(([key, value]) => [
+                  key,
+                  String(value ?? ""),
+                ]),
+              )
+            : {};
+        const tabInfo = surface()
+          .state()
+          .tabs.find((item) => item.id === targetTab);
+        let baseUrl = "http://localhost";
+        if (tabInfo?.url) {
+          try {
+            const parsed = new URL(tabInfo.url);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+              baseUrl = parsed.origin;
+            }
+          } catch {
+            // Keep default origin fallback when the current tab has no http(s) URL.
+          }
+        }
+        const started = Date.now();
+        const run = await surface().runFlow(
+          targetTab,
+          [{ action: "script", value: script, as: "result", timeoutMs }],
+          { baseUrl, vars, timeoutMs },
+        );
+        if (!run.ok) {
+          throw new Error(run.reason || run.steps[0]?.detail || "脚本执行失败");
+        }
+        const outVars = run.vars ?? {};
+        const resultValue = outVars["result"];
+        const serialized = JSON.stringify(resultValue ?? null);
+        const bytes = serialized === undefined ? 0 : Buffer.byteLength(serialized, "utf8");
+        if (bytes > EVALUATE_RESULT_MAX_BYTES) {
+          throw new Error(
+            `返回值约 ${Math.round(bytes / 1000)}KB，超过 ${EVALUATE_RESULT_MAX_BYTES / 1000}KB 上限，本次结果已丢弃。请在脚本里先聚合或截断后再返回。`,
+          );
+        }
+        return {
+          ok: true,
+          tabId: targetTab,
+          ...(resultValue !== undefined ? { result: resultValue } : {}),
+          ...(run.steps[0]?.detail ? { detail: run.steps[0].detail } : {}),
+          vars: outVars,
+          durationMs: Date.now() - started,
+        };
+      },
+    },
+    {
       name: "cancel_browser_script",
       description:
         "中止页面里当前正在执行的脚本（Runtime.terminateExecution）。用在你已经不等结果、而页面还在忙的时候，比如 evaluate_browser_page 超时之后。边界：它只能打断正在跑的代码；脚本如果正停在一个 Promise 上，那一刻并没有执行，之后仍会继续。所以这是尽力而为的刹车，不保证页面立刻空闲。",

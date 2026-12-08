@@ -15,7 +15,13 @@
  * so the resulting `.spec.ts` can be committed straight into a CI repository.
  */
 import { DEVICE_PRESETS } from "@shared/embedded";
-import { flowFilePaths, type Flow, type FlowParam, type FlowStep, type FlowTarget } from "@shared/flows";
+import {
+  type Flow,
+  type FlowParam,
+  type FlowStep,
+  type FlowTarget,
+  flowFilePaths,
+} from "@shared/flows";
 
 export interface PlaywrightExportOptions {
   /** Base URL of the site this flow belongs to (used to resolve relative URLs). */
@@ -39,8 +45,24 @@ export function playwrightSpecFilename(flowName: string): string {
 
 /** Converts a flow parameter name to an uppercase environment variable name. */
 function envVarName(name: string): string {
-  const clean = name.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase();
+  const clean = name
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toUpperCase();
   return `ENSEMBLE_${clean || "PARAM"}`;
+}
+
+/** Lists every environment variable referenced by the exported spec (secrets & login). */
+export function playwrightEnvVars(flow: Flow): string[] {
+  const names = new Set<string>();
+  for (const param of flow.params) {
+    names.add(envVarName(param.name));
+  }
+  if (flow.steps.some((step) => step.action === "login")) {
+    names.add("ENSEMBLE_USERNAME");
+    names.add("ENSEMBLE_PASSWORD");
+  }
+  return [...names];
 }
 
 /** Emits a JS string literal or template literal resolving `{{var}}` placeholders against `vars`. */
@@ -277,13 +299,9 @@ function emitStepLines(
         : [`await ${loc}.${attr ? `getAttribute(${JSON.stringify(attr)})` : "inputValue()"};`];
     }
     case "readConsole":
-      return [
-        `// Ensemble readConsole: attach page.on("console", ...) at test start if needed.`,
-      ];
+      return [`// Ensemble readConsole: attach page.on("console", ...) at test start if needed.`];
     case "readRequests":
-      return [
-        `// Ensemble readRequests: attach page.on("response", ...) at test start if needed.`,
-      ];
+      return [`// Ensemble readRequests: attach page.on("response", ...) at test start if needed.`];
     case "snapshot":
       return [
         step.as
@@ -295,14 +313,14 @@ function emitStepLines(
       const call = hasTarget(step)
         ? `await ${loc}.screenshot({ path: ${JSON.stringify(file)} });`
         : `await page.screenshot({ path: ${JSON.stringify(file)} });`;
-      return step.as ? [call, `vars[${JSON.stringify(step.as)}] = ${JSON.stringify(file)};`] : [call];
+      return step.as
+        ? [call, `vars[${JSON.stringify(step.as)}] = ${JSON.stringify(file)};`]
+        : [call];
     }
     case "evaluate": {
       const body = (step.value ?? "").trim() || "undefined";
       const call = `await page.evaluate(() => (${body}))`;
-      return step.as
-        ? [`vars[${JSON.stringify(step.as)}] = String(${call} ?? "");`]
-        : [`${call};`];
+      return step.as ? [`vars[${JSON.stringify(step.as)}] = String(${call} ?? "");`] : [`${call};`];
     }
     case "viewport": {
       if (step.width !== undefined && step.height !== undefined) {

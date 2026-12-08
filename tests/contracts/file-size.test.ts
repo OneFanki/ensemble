@@ -17,10 +17,10 @@ const DEFAULT_MAX_LINES = 800;
 
 const LEGACY_CEILINGS: Record<string, number> = {
   "src/main/embedded/browser.ts": 8_880,
-  "src/main/mcp/server.ts": 1_420,
+  "src/main/mcp/server.ts": 1_300,
   "src/main/index.ts": 5_335,
   "src/renderer/src/components/BrowserPage.vue": 4_450,
-  "src/core/service.ts": 3_800,
+  "src/core/service.ts": 1_300,
   "src/renderer/src/components/IdentitiesPage.vue": 3_120,
   "src/renderer/src/i18n/messages.ts": 2_550,
   "src/renderer/src/components/SettingsPage.vue": 2_450,

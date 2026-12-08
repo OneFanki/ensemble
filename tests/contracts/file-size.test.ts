@@ -16,14 +16,11 @@ import { listSourceFiles, readSource } from "./_helpers";
 const DEFAULT_MAX_LINES = 800;
 
 const LEGACY_CEILINGS: Record<string, number> = {
-  "src/main/mcp/server.ts": 1_300,
   "src/renderer/src/components/BrowserPage.vue": 4_450,
-  "src/core/service.ts": 1_300,
   "src/renderer/src/components/IdentitiesPage.vue": 3_120,
   "src/renderer/src/i18n/messages.ts": 2_550,
   "src/renderer/src/components/SettingsPage.vue": 2_450,
   "src/shared/embedded.ts": 2_120,
-  "src/core/cdp/inspect.ts": 1_655,
   "src/renderer/src/stores/workspace.ts": 1_250,
   "src/renderer/src/components/BookmarksPage.vue": 1_250,
   "src/shared/types.ts": 1_250,
@@ -31,11 +28,9 @@ const LEGACY_CEILINGS: Record<string, number> = {
   "src/renderer/src/App.vue": 1_080,
   "src/renderer/src/components/AccountRail.vue": 1_055,
   "src/renderer/src/components/NewTabPage.vue": 1_000,
-  "src/main/embedded/cdp.ts": 950,
   "src/shared/flows.ts": 920,
   "src/renderer/src/components/PerformancePanel.vue": 920,
   "src/renderer/src/components/IdentityDialog.vue": 860,
-  "src/main/embedded/guest-cdp.ts": 815,
 };
 
 function lineCount(relPath: string): number {

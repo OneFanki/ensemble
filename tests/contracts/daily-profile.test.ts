@@ -121,8 +121,14 @@ describe("AI origin gate contract", () => {
     // already have been delivered and the error text would be a lie. The
     // authorization question sits between the two: asking the user after the
     // tool had already acted would be an announcement, not a gate.
-    const readCall = server.indexOf("this.originGate(");
-    const askCall = server.indexOf("await this.resolveOriginGate(", readCall);
+    const readCall = Math.max(
+      server.indexOf("const origin = this.originGate("),
+      server.indexOf("const origin = originGate("),
+    );
+    const askCall = Math.max(
+      server.indexOf("await this.resolveOriginGate(", readCall),
+      server.indexOf("await resolveOriginGate(", readCall),
+    );
     const runCall = server.indexOf("await tool.run(", askCall);
     expect(readCall).toBeGreaterThan(0);
     expect(askCall).toBeGreaterThan(readCall);
@@ -137,8 +143,8 @@ describe("AI origin gate contract", () => {
     // Three of the four denials are decisions the user already made; re-asking
     // would nag, and "deny all" would be answered by the same click every time.
     // The one that was never decided is the one worth a window.
-    expect(server).toContain(
-      'if (denial !== "daily-origin-unauthorized" || !this.options.approve)',
+    expect(server).toMatch(
+      /if \(denial !== "daily-origin-unauthorized" \|\| !(?:this\.options|host)\.approve\)/,
     );
   });
 

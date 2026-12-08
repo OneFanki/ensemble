@@ -25,7 +25,10 @@ describe("AI activity lives outside the message centre", () => {
   it("has no AI kind left in the message vocabulary", () => {
     // `MessageKind` drives the filter chips, the icons and the storage; leaving
     // "ai" in it would let a new writer put one back without noticing.
-    const kind = types.slice(types.indexOf("export type MessageKind"), types.indexOf("export type MessageAction"));
+    const kind = types.slice(
+      types.indexOf("export type MessageKind"),
+      types.indexOf("export type MessageAction"),
+    );
     expect(kind).not.toContain('"ai"');
   });
 
@@ -72,8 +75,13 @@ describe("AI activity lives outside the message centre", () => {
   });
 
   it("asks about an unlisted origin instead of refusing outright", () => {
-    const gate = server.slice(server.indexOf("private async resolveOriginGate("));
-    expect(gate).toMatch(/await this\.options\.approve\(/);
+    const start = Math.max(
+      server.indexOf("private async resolveOriginGate("),
+      server.indexOf("export async function resolveOriginGate("),
+    );
+    expect(start, "resolveOriginGate must exist").toBeGreaterThan(-1);
+    const gate = server.slice(start);
+    expect(gate).toMatch(/await (?:this\.options|host)\.approve\(/);
     // The refusal text has to tell the AI to stop and say so, or a client will
     // read "denied" as "try another tool".
     expect(gate).toContain("不要重试");

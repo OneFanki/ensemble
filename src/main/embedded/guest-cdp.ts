@@ -1,14 +1,17 @@
 import type { DomSnapshot, ElementPoint, VisibilityProbe } from "@core/cdp/inspect";
-import { buildPressHitExpression } from "@core/cdp/inspect";
 import { withDeadline } from "@shared/async";
+import type { CdpEventListener, CdpExecutor, ClickPressHit } from "./cdp";
 import {
-  EDIT_COMMANDS_BY_COMBO,
+  dispatchClickSequence,
+  dispatchDragSequence,
+  dispatchHandleDialog,
+  dispatchKeyPress,
+  dispatchNamedKey,
+  dispatchPressWithModifiers,
+  dispatchSelectAll,
+  dispatchSetFiles,
   KEY_TABLE,
-  MODIFIER_KEYS,
-  type ClickPressHit,
-  type CdpEventListener,
-  type CdpExecutor,
-} from "./cdp";
+} from "./cdp-input";
 
 /**
  * A page's CDP surface when the page lives in a `<webview>`.
@@ -112,6 +115,9 @@ export class GuestCdp implements CdpExecutor {
    * first mouse event, so this only has to remember that it happened.
    */
   private pointerSeen = false;
+
+  /** Nesting depth of {@link presented}; see the note there. */
+  private presentDepth = 0;
 
   /** The live guest, or a rejection once the page is gone. */
   private guest(): string {
@@ -245,9 +251,6 @@ export class GuestCdp implements CdpExecutor {
     }
   }
 
-  /** Nesting depth of {@link presented}; see the note there. */
-  private presentDepth = 0;
-
   async evaluate<T>(
     expression: string,
     options: { awaitPromise?: boolean; timeoutMs?: number } = {},
@@ -275,30 +278,13 @@ export class GuestCdp implements CdpExecutor {
    *
    * Two paths, and which one works is decided by the *embedding window's* state,
    * not by the guest's:
+   * - **Compositor** (`Page.captureScreenshot`): correct pixels, but stalls on
+   *   minimised windows or culled guests.
+   * - **Renderer** (`webContents.capturePage`): offscreen paint that still works
+   *   when the window is minimised; requires the node to have a laid-out box.
    *
-   * - **Compositor** (`Page.captureScreenshot`). Correct pixels, but a guest only
-   *   produces frames while its embedder does. A minimised window produces none,
-   *   and a culled guest answers this command by never replying at all — not by
-   *   failing, which is what makes it expensive.
-   * - **Renderer** (`webContents.capturePage`). Measured on a minimised window:
-   *   41ms and a full image, while the CDP path timed out at 5s. A guest is a
-   *   real `webContents`, so the renderer can paint into an offscreen surface
-   *   without the window being on screen.
-   *
-   * `preferRenderer` is how the caller says "the window is not painting". The
-   * CDP path needs the guest to be composited, so it presents first; the renderer
-   * path does not need compositor frames, but it *does* need the node to have a
-   * real box — `capturePage` on a node that was never laid out (or was laid out
-   * and then cleared) fails with `UnknownVizError` rather than returning an empty
-   * image. So both paths present, for different reasons.
-   *
-   * That distinction cost a regression once: clearing a parked page's rect fixed
-   * tab switching and broke background screenshots, because the renderer branch
-   * had assumed the rect was still there.
-   *
-   * The deadline is not defensive padding: it is the difference between a
-   * screenshot that reports "this page cannot be captured" and a tool call that
-   * never returns.
+   * Both paths present and enforce a deadline so a stuck capture reports as
+   * busy instead of hanging the caller.
    */
   async screenshot(
     options: {
@@ -335,24 +321,14 @@ export class GuestCdp implements CdpExecutor {
       // A clip forces the compositor: `capturePage` has no rectangle to take.
       if (options.preferRenderer && !options.clip) {
         // Presenting is still required — measured on a minimised window with the
-        // page parked off-window: both CDP variants miss without it (default
-        // answers a 300×1175 flat frame in 54ms, `fromSurface:false` never
-        // replies), and both work once the node is inside the window.
+        // page parked off-window: both CDP variants miss without it, and both
+        // work once the node is inside the window.
         return this.presented(async () => {
           /*
-           * Demand a frame, then wait for it.
-           *
-           * `capturePage` copies whatever the guest's surface holds. A page that
-           * has never rastered — opened while the window was minimised — has
-           * nothing to copy, and the call answers a correctly sized flat frame
-           * instead of failing: the caller gets a path, no error and a blank
-           * picture. `invalidate()` is the one lever that forces a paint without
-           * touching the page, and it has to run *while the node is in the
-           * window* (present) or the compositor drops it again immediately.
-           *
-           * Two frames' worth of wait: the first produces the frame, the second
-           * is what makes the copy below read a painted surface rather than the
-           * blank one that existed a moment ago.
+           * Demand a frame, then wait for it: `capturePage` copies whatever the
+           * guest's surface holds. A page opened while minimised has never
+           * rastered and would copy a flat blank frame; `invalidate()` forces a
+           * paint while the node is presented, and ~120ms lets two frames land.
            */
           const contents = this.guestContents();
           if (contents && !contents.isDestroyed()) {
@@ -399,39 +375,7 @@ export class GuestCdp implements CdpExecutor {
     // Presented while the pointer works: a hidden page's hit testing follows
     // the same visibility rules as everything else, so a click on a background
     // tab would otherwise land on nothing.
-    let pressHit: ClickPressHit | null = null;
-    await this.presented(async () => {
-      // A move first: Chromium resolves the hit target from the last pointer
-      // position, so press/release at a spot the mouse never visited can land
-      // on nothing.
-      await this.pointerMove(x, y);
-      // Press-time hit read, before `mousePressed` — the same instant the
-      // browser resolves its own hit test. A page that swaps its DOM in the
-      // click's handler makes the post-release read-back see the replacement,
-      // which reported misses for clicks that landed and worked. A failure here
-      // must not cancel the click; the caller falls back to the read-back.
-      try {
-        pressHit = await this.evaluate<ClickPressHit>(buildPressHitExpression(x, y));
-      } catch {
-        pressHit = null;
-      }
-      await this.send("Input.dispatchMouseEvent", {
-        type: "mousePressed",
-        x,
-        y,
-        button: "left",
-        buttons: 1,
-        clickCount: 1,
-      });
-      await this.send("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        x,
-        y,
-        button: "left",
-        buttons: 0,
-        clickCount: 1,
-      });
-    });
+    const pressHit = await this.presented(() => dispatchClickSequence(this, x, y));
     this.pointerSeen = true;
     return pressHit;
   }
@@ -439,13 +383,8 @@ export class GuestCdp implements CdpExecutor {
   /**
    * Moves the pointer over an element, without pressing.
    *
-   * It goes through `presented()` for the same reason a click does: a page that
-   * is parked off-window is not being hit-tested, so a hover sent to it would
-   * land nowhere and every hover-driven menu would silently refuse to open.
-   *
-   * `pointerSeen` is set here too. On a guest the input route opens on the first
-   * pointer event of any kind, so a hover is enough to make a later `type` land —
-   * and a flow that hovers a field before filling it depends on that.
+   * Goes through `presented()` so hit-testing sees the page, and sets
+   * `pointerSeen` because on a guest any pointer event opens the input route.
    */
   async hoverAt(x: number, y: number): Promise<void> {
     await this.presented(async () => {
@@ -471,13 +410,8 @@ export class GuestCdp implements CdpExecutor {
   /**
    * A key with modifiers, in the order a person presses it.
    *
-   * `ensureInputFocus` first: a guest drops every key event until it has received
-   * a real pointer event, and Ctrl+A on a field that never saw the pointer is a
-   * shortcut the page never receives.
-   *
-   * Known editing combinations carry `commands` on the keyDown — same reason as
-   * the direct executor: the keydown's own default action never reaches the
-   * input pipeline the next IME commit reads from.
+   * Opens the input route and dispatches inside the same visible window so
+   * `ensureInputFocus` never nudges a hidden guest.
    */
   async pressWithModifiers(
     key: string,
@@ -489,46 +423,7 @@ export class GuestCdp implements CdpExecutor {
     // 里，分开做会让 nudge 打在隐藏的页面上——它返回成功，却不真正开路由。
     await this.presented(async () => {
       await this.ensureInputFocus();
-      const commands = EDIT_COMMANDS_BY_COMBO[`${modifiers}:${key}`];
-      const held = MODIFIER_KEYS.filter((entry) => (modifiers & entry.mask) !== 0);
-      for (const modifier of held) {
-        await this.send("Input.dispatchKeyEvent", {
-          type: "rawKeyDown",
-          key: modifier.key,
-          code: modifier.code,
-          windowsVirtualKeyCode: modifier.keyCode,
-          nativeVirtualKeyCode: modifier.keyCode,
-          modifiers,
-        });
-      }
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyDown",
-        key,
-        code,
-        windowsVirtualKeyCode: keyCode,
-        nativeVirtualKeyCode: keyCode,
-        modifiers,
-        // Editing commands ride the pipeline, same as the direct executor.
-        ...(commands ? { commands } : {}),
-      });
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key,
-        code,
-        windowsVirtualKeyCode: keyCode,
-        nativeVirtualKeyCode: keyCode,
-        modifiers,
-      });
-      for (const modifier of [...held].reverse()) {
-        await this.send("Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key: modifier.key,
-          code: modifier.code,
-          windowsVirtualKeyCode: modifier.keyCode,
-          nativeVirtualKeyCode: modifier.keyCode,
-          modifiers: modifiers & ~modifier.mask,
-        });
-      }
+      await dispatchPressWithModifiers(this, key, code, keyCode, modifiers);
     });
   }
 
@@ -581,8 +476,7 @@ export class GuestCdp implements CdpExecutor {
    * A guest drops input on a page that is not on screen, but wrapping each
    * command separately is worse than not wrapping: every present/un-present
    * round trip relayouts the page and resets its input pipeline, so the focus
-   * and selection a previous command established are gone by the next one. The
-   * net effect was a sequence that reported success and typed nothing.
+   * and selection a previous command established are gone by the next one.
    */
   async runInputSequence(work: () => Promise<void>): Promise<void> {
     await this.presented(async () => {
@@ -590,8 +484,7 @@ export class GuestCdp implements CdpExecutor {
       // 一行，实际是整类偶发失败的来源：`Input.dispatchMouseEvent` 打在隐藏的
       // guest 上照样返回成功，于是 `pointerSeen` 被置上，而下一次 present 的
       // 重排版又把输入管线重置回「没有指针」——nudge 已经用掉了，之后每一次
-      // insertText 都掉进黑 hole，调用方却收到 ok。两者都是异步的，谁先谁后
-      // 取决于页面此刻是否恰好可见，所以表现为间歇失败。
+      // insertText 都掉进黑洞，调用方却收到 ok。
       await this.ensureInputFocus();
       await work();
     });
@@ -623,108 +516,34 @@ export class GuestCdp implements CdpExecutor {
     await this.send("Page.navigate", { url });
   }
 
-  /**
-   * Presses Ctrl+A to select the field's contents.
-   *
-   * Separate from {@link key} on purpose: a bare `keyDown`/`keyUp` pair without
-   * modifiers never reaches the page's editing commands — measured on a guest,
-   * where a plain "a" press produced no `keydown` at all — so "clear before
-   * typing" silently did nothing and the new text was appended to whatever the
-   * credential fill had put there. A `rawKeyDown` with `commands: ["selectAll"]`
-   * is Chromium's own editing command and needs no synthetic text payload.
-   */
   async selectAll(): Promise<void> {
     // 与 `key` 同理：单独使用时也要有可见窗口，嵌套在输入序列里则复用外层。
-    await this.presented(async () => {
-      await this.send("Input.dispatchKeyEvent", {
-        type: "rawKeyDown",
-        key: "a",
-        code: "KeyA",
-        modifiers: 2,
-        windowsVirtualKeyCode: 65,
-        nativeVirtualKeyCode: 65,
-        commands: ["selectAll"],
-      });
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key: "a",
-        code: "KeyA",
-        modifiers: 2,
-        windowsVirtualKeyCode: 65,
-        nativeVirtualKeyCode: 65,
-      });
-    });
+    await this.presented(() => dispatchSelectAll(this));
   }
 
   async key(key: string, code: string, keyCode: number): Promise<void> {
     await this.presented(async () => {
       await this.ensureInputFocus();
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyDown",
-        key,
-        code,
-        windowsVirtualKeyCode: keyCode,
-        nativeVirtualKeyCode: keyCode,
-      });
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key,
-        code,
-        windowsVirtualKeyCode: keyCode,
-        nativeVirtualKeyCode: keyCode,
-      });
+      await dispatchKeyPress(this, key, code, keyCode);
     });
   }
 
   async pressNamedKey(name: string): Promise<void> {
-    const key = KEY_TABLE[name];
-    if (!key) throw new Error(`不支持的按键：${name}`);
+    const entry = KEY_TABLE[name];
+    if (!entry) throw new Error(`不支持的按键：${name}`);
     // 命名键可能单独成步（「按回车提交」），此时没有外层输入序列替它开可见
     // 窗口；隐藏页面上按键会静默丢失，所以这里自己包一层。
-    await this.presented(async () => {
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyDown",
-        key: key.key,
-        code: key.code,
-        windowsVirtualKeyCode: key.keyCode,
-        nativeVirtualKeyCode: key.keyCode,
-        ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
-      });
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key: key.key,
-        code: key.code,
-        windowsVirtualKeyCode: key.keyCode,
-        nativeVirtualKeyCode: key.keyCode,
-      });
-    });
+    await this.presented(() => dispatchNamedKey(this, entry));
   }
 
   /**
    * Puts files into a file input.
    *
    * Not wrapped in `presented()`: `DOM.setFileInputFiles` works on the node, not
-   * on a point, so the page does not have to be on screen for it — and unlike a
-   * click there is no hit testing involved.
-   *
-   * The node is resolved per command because `Runtime` object ids die with their
-   * execution context: an id from an earlier call is invalid after a navigation,
-   * and a flow that fills a form and uploads a file is exactly that sequence.
+   * on a point, so the page does not have to be on screen for it.
    */
   async setFiles(selector: string, paths: string[]): Promise<void> {
-    const response = await this.send<{ result?: { objectId?: string } }>("Runtime.evaluate", {
-      expression: `document.querySelector(${JSON.stringify(selector)})`,
-    });
-    const objectId = response?.result?.objectId;
-    if (!objectId) throw new Error(`找不到文件输入框：${selector}`);
-    // `backendNodeId` rather than `nodeId`: the latter needs `DOM.enable` plus a
-    // document push, and this path deliberately enables nothing extra.
-    const node = await this.send<{ node?: { backendNodeId?: number } }>("DOM.describeNode", {
-      objectId,
-    });
-    const backendNodeId = node?.node?.backendNodeId;
-    if (!backendNodeId) throw new Error(`找不到文件输入框：${selector}`);
-    await this.send("DOM.setFileInputFiles", { files: paths, backendNodeId });
+    await dispatchSetFiles(this, selector, paths);
   }
 
   /**
@@ -734,37 +553,9 @@ export class GuestCdp implements CdpExecutor {
    * page under the coordinates, and a parked page has no target to drag over.
    */
   async dragFromTo(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
-    await this.presented(async () => {
-      await this.pointerMove(from.x, from.y);
-      await this.send("Input.dispatchMouseEvent", {
-        type: "mousePressed",
-        x: from.x,
-        y: from.y,
-        button: "left",
-        buttons: 1,
-        clickCount: 1,
-      });
-      const steps = 6;
-      for (let step = 1; step <= steps; step += 1) {
-        const x = Math.round(from.x + ((to.x - from.x) * step) / steps);
-        const y = Math.round(from.y + ((to.y - from.y) * step) / steps);
-        await this.send("Input.dispatchMouseEvent", {
-          type: "mouseMoved",
-          x,
-          y,
-          button: "left",
-          buttons: 1,
-        });
-      }
-      await this.send("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        x: to.x,
-        y: to.y,
-        button: "left",
-        buttons: 0,
-        clickCount: 1,
-      });
-    });
+    await this.presented(() =>
+      dispatchDragSequence(this, from, to, () => this.pointerMove(from.x, from.y)),
+    );
     this.pointerSeen = true;
   }
 
@@ -776,17 +567,7 @@ export class GuestCdp implements CdpExecutor {
    * blocked on a dialog is exactly the command that would hang.
    */
   async handleDialog(accept: boolean, promptText?: string): Promise<void> {
-    await this.send(
-      "Page.handleJavaScriptDialog",
-      {
-        accept,
-        ...(promptText === undefined ? {} : { promptText }),
-      },
-      // Shorter than the default ceiling: the command that opened the dialog is
-      // still queued ahead of this one, and an unbounded wait would report
-      // success long after nothing happened.
-      { timeoutMs: 5_000 },
-    );
+    await dispatchHandleDialog(this, accept, promptText);
   }
 
   /**

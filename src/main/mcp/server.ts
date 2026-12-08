@@ -1,19 +1,28 @@
-import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { dirname } from "node:path";
 import type { WorkspaceService } from "@core/service";
-import { suggestNames } from "@core/util/name-suggestions";
-import { AI_DAILY_MODES, aiWriteDenial, aiWriteDenialMessage, type AiDailyMode, type AiPageContext, type AiWriteDenial } from "@shared/ai-policy";
+import { AI_DAILY_MODES } from "@shared/ai-policy";
 import type { Flow } from "@shared/flows";
-import type { AiActivityDetail, AiApprovalDecision, AiApprovalOutcome, McpSettings, McpStatus, McpToolDiscovery, SettingsPatch } from "@shared/types";
-import { createToolContext } from "./tool-context";
+import type {
+  AiActivityDetail,
+  AiApprovalDecision,
+  AiApprovalOutcome,
+  McpSettings,
+  McpStatus,
+  McpToolDiscovery,
+  SettingsPatch,
+} from "@shared/types";
+import { buildAiPolicyArgs, type McpGovernanceHost } from "./approval-audit";
+import { buildProgressiveToolList, type McpToolListEntry } from "./progressive";
+import { buildBrowserOverview, handleMcpHttpRequest, type McpRpcHost } from "./rpc-dispatch";
+import { canonicalArguments, legacyAliases } from "./schema-helpers";
 import {
-  PROGRESSIVE_CALL_TOOL,
-  PROGRESSIVE_DESCRIBE_TOOL,
-  buildProgressiveToolList,
-  describeProgressiveTools,
-  type McpToolListEntry,
-} from "./progressive";
+  clampPort,
+  isOriginString,
+  loadMcpSettings,
+  newMcpToken,
+  saveMcpSettings,
+} from "./settings-audit";
+import { createToolContext } from "./tool-context";
 import { bookmarksFlowsTools } from "./tools/bookmarks-flows";
 import { browserActionsTools } from "./tools/browser-actions";
 import { browserInspectTools } from "./tools/browser-inspect";
@@ -21,12 +30,8 @@ import { browserLayoutTools } from "./tools/browser-layout";
 import { browserNavTools } from "./tools/browser-nav";
 import { externalTools } from "./tools/external";
 import { workspaceTools } from "./tools/workspace";
-import { canonicalArguments, legacyAliases, LEGACY_TOOL_NAMES, suggestionsFor, unknownArgumentsMessage } from "./schema-helpers";
-import { aiEffectiveOrigins, boundActivityValue, clampPort, describeToolAction, isOriginString, loadMcpSettings, newMcpToken, previewActivityResult, redactMcpArgs, saveMcpSettings, timingSafeToken, withoutPartition, WORKSPACE_SUMMARY_TAB_MAX } from "./settings-audit";
 import type { EmbeddedSurface, ToolContext, ToolDefinition } from "./types";
 
-const MAX_BODY_BYTES = 1_000_000;
-const AUDIT_FILE = "mcp-audit.log";
 /**
  * Retry ladder for a busy port, in milliseconds.
  *
@@ -38,62 +43,14 @@ const AUDIT_FILE = "mcp-audit.log";
 const BIND_RETRY_DELAYS_MS = [300, 600, 1_200, 2_400, 4_800];
 
 /**
- * What an MCP client is told about this server at `initialize`.
- *
- * The spec has exactly one field for "what is this endpoint", and it is read
- * once per session — a client that connects with only the endpoint config in
- * hand learns the product from here or not at all. Tool descriptions answer
- * "what does this verb do"; this answers "which verb do I want, and what is the
- * thing I am driving".
- *
- * Deliberately short. It is prepended to every session's context, so every
- * sentence must earn its place: the workflow (workspace → site → identity →
- * view), the three rules a model gets wrong when left to guess (which browser
- * surface does the work, how a signed-in page is opened without hand filling a
- * login form, and that a worked-out sequence belongs in a flow rather than being
- * repeated by hand), and where to look when unsure.
- */
-const SERVER_INSTRUCTIONS = [
-  "Ensemble (同台) is a local multi-identity browser workbench for testing permission systems.",
-  "It stores sites, accounts (tool names say \"identity\"; each has its own sign-in state), views,",
-  "flows, and an embedded browser an AI can drive. Nothing leaves this machine.",
-  "",
-  "Order: create_site → create_identity → open_browser_tab, then drive that page with the browser",
-  "tools. They take tabId; omitted means the page you opened most recently — never one the user is",
-  "looking at. To show someone a page, or check a real browser, call launch_external_browser;",
-  "those windows cannot be driven (close with stop_external_browser), so page work happens in the",
-  "embedded browser.",
-  "",
-  "Signing in: do not hand-fill a login form; the account may already be stored.",
-  "open_browser_tab resolves the account by itself — identityId, else the first stored account of",
-  "the site matching the URL's origin (then siteId); a throw-away clean session when nothing matches.",
-  "resolve_browser_target shows which accounts a URL maps to first.",
-  "",
-  "Browser rules:",
-  "- Pages the user opened in the default identity reject AI input until they allow that origin;",
-  "  reads, screenshots and tab switching always work.",
-  "- Locate by label or text before CSS; call read_browser_page first.",
-  "- Use wait_browser_condition instead of sleeping.",
-  "- Credentials are write-only over MCP; no tool returns one.",
-  "- Close a tab opened for a one-off look as soon as you are done — unused pages are clutter the",
-  "  user must clean up. Keep one only if later turns still need it.",
-  "",
-  "Save what you worked out as a flow, without being asked: steps you ran on more than one page",
-  "or account, or expect to run again, belong in save_flow rather than being repeated by hand.",
-  "Declare varying parts as params ({{name}} in steps) so one flow answers a different question",
-  "each run; note each step, and check list_flows first — updating beats a near-duplicate. Use",
-  "`cdp` or `script` only when no same-named step fits.",
-  "",
-  "When unsure which tool fits, call get_workspace_summary or the list_* tools.",
-].join("\n");
-
-/**
  * A deliberately small MCP server over loopback HTTP.
  *
  * It answers the JSON-RPC subset every client needs (initialize, tools/list,
  * tools/call, ping) and stays stateless, so there is no session to leak or expire.
  * The full MCP SDK would add a dependency tree to the packaged app for very little
- * benefit here; this file is the entire protocol surface.
+ * benefit here; this file coordinates lifecycle, settings, and tool assembly while
+ * delegating HTTP/JSON-RPC dispatch (`rpc-dispatch.ts`) and approval/audit
+ * governance (`approval-audit.ts`).
  */
 export class McpServer {
   private server: Server | null = null;
@@ -137,7 +94,10 @@ export class McpServer {
         identityIds: string[];
         passphrase?: string;
         note?: string;
-      }) => Promise<{ path: string; counts: { sites: number; accounts: number; withPasswords: number } }>;
+      }) => Promise<{
+        path: string;
+        counts: { sites: number; accounts: number; withPasswords: number };
+      }>;
       previewAccounts?: (path: string) => unknown;
       importAccounts?: (path: string, passphrase?: string) => unknown;
       /**
@@ -403,772 +363,37 @@ export class McpServer {
     });
   }
 
-  private allowedHost(request: IncomingMessage): boolean {
-    const host = request.headers.host;
-    if (!host) return false;
-    // The Host header must name the port the socket is really on: with a stored
-    // port of 0 the configured value says nothing about where the server listens.
-    const port = this.boundPort() ?? this.cachedPort;
-    const allowed = [`127.0.0.1:${port}`, `localhost:${port}`];
-    return allowed.includes(host.toLowerCase());
+  private governanceHost(): McpGovernanceHost {
+    return {
+      settingsPath: this.options.settingsPath,
+      auditPath: this.options.auditPath,
+      service: this.options.service,
+      embedded: this.options.embedded,
+      sessionGrants: this.sessionGrants,
+      getSettings: () => this.settings,
+      setSettings: (next) => {
+        this.settings = next;
+      },
+      onChange: this.options.onChange,
+      approve: this.options.approve,
+      onPageAction: this.options.onPageAction,
+    };
   }
 
-  private allowedOrigin(request: IncomingMessage): boolean {
-    const origin = request.headers.origin;
-    if (!origin) return true;
-    try {
-      const url = new URL(origin);
-      return (
-        (url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "::1") &&
-        (url.protocol === "http:" || url.protocol === "https:")
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  private authorized(request: IncomingMessage): boolean {
-    const header = request.headers.authorization;
-    if (!header?.startsWith("Bearer ")) return false;
-    return timingSafeToken(header.slice(7).trim(), this.settings.token);
+  private rpcHost(): McpRpcHost {
+    return {
+      appVersion: this.options.appVersion,
+      governance: this.governanceHost(),
+      getSettings: () => this.settings,
+      activePort: () => this.boundPort() ?? this.cachedPort,
+      tools: () => this.tools(),
+      fullToolList: () => this.fullToolList(),
+      advertisedToolList: () => this.advertisedToolList(),
+    };
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const send = (status: number, body?: unknown, headers: Record<string, string> = {}) => {
-      const payload = body === undefined ? "" : JSON.stringify(body);
-      response.writeHead(status, {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "no-store",
-        ...headers,
-      });
-      response.end(payload);
-    };
-
-    // Loopback plus Host/Origin checks stop a web page from reaching this endpoint
-    // through a DNS-rebinding or cross-origin request.
-    if (!this.allowedHost(request) || !this.allowedOrigin(request)) {
-      send(403, { error: "forbidden origin" });
-      return;
-    }
-    if (!this.authorized(request)) {
-      send(401, { error: "missing or invalid token" }, { "www-authenticate": "Bearer" });
-      return;
-    }
-
-    const url = new URL(request.url ?? "/", `http://127.0.0.1:${this.settings.port}`);
-    if (url.pathname !== "/mcp" && url.pathname !== "/") {
-      send(404, { error: "not found" });
-      return;
-    }
-    if (request.method === "GET" || request.method === "DELETE") {
-      send(405, { error: "stateless server: POST JSON-RPC only" }, { allow: "POST" });
-      return;
-    }
-    if (request.method !== "POST") {
-      send(405, { error: "method not allowed" }, { allow: "POST" });
-      return;
-    }
-
-    let body = "";
-    try {
-      for await (const chunk of request) {
-        body += chunk;
-        if (body.length > MAX_BODY_BYTES) throw new Error("body too large");
-      }
-    } catch {
-      send(413, { error: "request body too large" });
-      return;
-    }
-
-    let message: { id?: number | string | null; method?: string; params?: unknown };
-    try {
-      message = JSON.parse(body);
-    } catch {
-      send(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
-      return;
-    }
-
-    const id = message.id ?? null;
-    const method = typeof message.method === "string" ? message.method : "";
-    if (!method) {
-      send(400, { jsonrpc: "2.0", id, error: { code: -32600, message: "invalid request" } });
-      return;
-    }
-    // Client-to-server notifications carry no id and expect no response body.
-    if (id === null && method.startsWith("notifications/")) {
-      send(202);
-      return;
-    }
-
-    try {
-      switch (method) {
-        case "initialize": {
-          const params = (message.params ?? {}) as { protocolVersion?: string };
-          const supported = ["2025-06-18", "2025-03-26", "2024-11-05"];
-          send(200, {
-            jsonrpc: "2.0",
-            id,
-            result: {
-              protocolVersion: supported.includes(params.protocolVersion ?? "")
-                ? params.protocolVersion
-                : "2025-06-18",
-              capabilities: { tools: { listChanged: false } },
-              serverInfo: { name: "ensemble", version: this.options.appVersion },
-              // The only place a client can learn what this server is *for*.
-              // Without it the model sees 60 verbs and no sentence joining them,
-              // and has to reverse-engineer the product from tool names. Kept to
-              // a few short lines on purpose: it is prepended to every session,
-              // so anything long here is paid on every conversation.
-              instructions: SERVER_INSTRUCTIONS,
-            },
-          });
-          return;
-        }
-        case "ping":
-          send(200, { jsonrpc: "2.0", id, result: {} });
-          return;
-        case "tools/list":
-          send(200, { jsonrpc: "2.0", id, result: { tools: this.advertisedToolList() } });
-          return;
-        case "resources/list":
-          send(200, { jsonrpc: "2.0", id, result: { resources: [] } });
-          return;
-        case "prompts/list":
-          send(200, { jsonrpc: "2.0", id, result: { prompts: [] } });
-          return;
-        case "tools/call": {
-          const params = (message.params ?? {}) as {
-            name?: string;
-            arguments?: Record<string, unknown>;
-          };
-          const calledName = typeof params.name === "string" ? params.name : "";
-          const calledArgs =
-            typeof params.arguments === "object" && params.arguments !== null
-              ? params.arguments
-              : {};
-          if (calledName === PROGRESSIVE_DESCRIBE_TOOL) {
-            const described = describeProgressiveTools(this.tools(), calledArgs);
-            this.audit(PROGRESSIVE_DESCRIBE_TOOL, calledArgs, true);
-            send(200, {
-              jsonrpc: "2.0",
-              id,
-              result: {
-                content: [{ type: "text", text: JSON.stringify(described, null, 2) }],
-              },
-            });
-            return;
-          }
-          if (calledName === PROGRESSIVE_CALL_TOOL) {
-            const failParam = (messageText: string) => {
-              this.audit(PROGRESSIVE_CALL_TOOL, calledArgs, false, messageText);
-              send(200, { jsonrpc: "2.0", id, error: { code: -32602, message: messageText } });
-            };
-            const targetName =
-              typeof calledArgs["name"] === "string" ? calledArgs["name"].trim() : "";
-            if (!targetName) {
-              failParam("缺少必填参数：name");
-              return;
-            }
-            if (targetName === PROGRESSIVE_CALL_TOOL || targetName === PROGRESSIVE_DESCRIBE_TOOL) {
-              failParam(`call_tool 不能嵌套调用 ${targetName}`);
-              return;
-            }
-            const rawInner = calledArgs["arguments"];
-            if (
-              rawInner !== undefined &&
-              (typeof rawInner !== "object" || rawInner === null || Array.isArray(rawInner))
-            ) {
-              failParam("arguments 必须是对象");
-              return;
-            }
-            await this.dispatchToolCall(
-              targetName,
-              (rawInner as Record<string, unknown> | undefined) ?? {},
-              id,
-              send,
-            );
-            return;
-          }
-          await this.dispatchToolCall(calledName, calledArgs, id, send);
-          return;
-        }
-        default:
-          send(200, {
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32601, message: `method not found: ${method}` },
-          });
-      }
-    } catch (error) {
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32603, message: (error as Error).message },
-      });
-    }
-  }
-
-  /**
-   * 统一执行单个工具调用：直调与渐进式 `call_tool` 共用同一条权限、参数校验、
-   * 来源审批、静音与审计脱敏管线。
-   */
-  private async dispatchToolCall(
-    name: string,
-    rawArgs: Record<string, unknown>,
-    id: number | string | null,
-    send: (status: number, body?: unknown, headers?: Record<string, string>) => void,
-  ): Promise<void> {
-    const tool = this.tools().find((item) => item.name === name);
-    if (!tool) {
-      /*
-       * 名字没对上不是死路：调用方凭印象写出的名字往往只差一点。把最相近
-       * 的几个摆出来，下一次调用就对得上；只说「没有这个工具」，调用方
-       * 只能回去把整份工具列表再读一遍。只在对外广播的名字里找——隐藏的
-       * 兼容别名不会被「建议」出来。
-       */
-      const close = suggestNames(
-        name,
-        this.fullToolList().map((item) => item.name),
-      );
-      const hint =
-        close.length > 0 ? `。没有这个名字的工具；你是不是想调用：${close.join(" / ")}` : "";
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: `unknown tool: ${name}${hint}` },
-      });
-      return;
-    }
-    const gate = this.gate(tool);
-    if (gate) {
-      this.audit(tool.name, rawArgs, false, gate);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        result: { content: [{ type: "text", text: gate }], isError: true },
-      });
-      return;
-    }
-    // 别名先换成规范名：之后的校验、闸门与工具本身只认规范名。
-    const canonical = canonicalArguments(tool, rawArgs);
-    if (canonical.conflict) {
-      this.audit(tool.name, rawArgs, false, canonical.conflict);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: canonical.conflict },
-      });
-      return;
-    }
-    const normalized = tool.normalizeArguments
-      ? tool.normalizeArguments(canonical.args)
-      : canonical.args;
-    if (typeof normalized === "string") {
-      this.audit(tool.name, canonical.args, false, normalized);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: normalized },
-      });
-      return;
-    }
-    const args = normalized;
-    const missing = this.missingArguments(tool, args);
-    if (missing.length > 0) {
-      const messageText = `缺少必填参数：${missing.join(", ")}`;
-      this.audit(tool.name, args, false, messageText);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: messageText },
-      });
-      return;
-    }
-    const unknown = this.unknownArguments(tool, args);
-    if (unknown.length > 0) {
-      const declared = Object.keys(
-        (tool.inputSchema["properties"] ?? {}) as Record<string, unknown>,
-      );
-      const messageText = unknownArgumentsMessage(
-        unknown,
-        suggestionsFor(unknown, [...declared, ...Object.keys(tool.argumentAliases ?? {})]),
-      );
-      this.audit(tool.name, args, false, messageText);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: messageText },
-      });
-      return;
-    }
-    const origin = this.originGate(tool, args);
-    const verdict = origin ? await this.resolveOriginGate(tool, origin, args) : {};
-    if (verdict.refusal) {
-      const page = this.notePageAction(tool, args, false, false, verdict.approval, verdict.refusal);
-      this.audit(tool.name, args, false, verdict.refusal, page);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        result: { content: [{ type: "text", text: verdict.refusal }], isError: true },
-      });
-      return;
-    }
-    try {
-      let aiMutedPageId: string | undefined;
-      try {
-        const pageId = tool.pageTarget?.(args) ?? tool.inputTarget?.(args);
-        if (pageId && tool.name !== "set_browser_muted") {
-          this.options.embedded?.muteForAi?.(pageId);
-          aiMutedPageId = pageId;
-        }
-        if (pageId) this.options.embedded?.noteAiActivity?.(pageId);
-      } catch {
-        // A tab lookup that fails must not turn the tool call into a failure.
-      }
-      let output: unknown;
-      try {
-        output = await tool.run(args);
-      } finally {
-        if (aiMutedPageId) this.options.embedded?.restoreAfterAi?.(aiMutedPageId);
-      }
-      const page = this.notePageAction(
-        tool,
-        args,
-        true,
-        true,
-        verdict.approval,
-        undefined,
-        output,
-      );
-      this.audit(
-        tool.name,
-        this.auditArgs(args, output),
-        true,
-        undefined,
-        page,
-      );
-      const clientOutput = withoutPartition(output);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: tool.content
-            ? tool.content(clientOutput)
-            : [{ type: "text", text: JSON.stringify(clientOutput ?? null, null, 2) }],
-        },
-      });
-    } catch (error) {
-      const messageText = (error as Error).message || "tool failed";
-      const page = this.notePageAction(tool, args, false, true);
-      this.audit(tool.name, args, false, messageText, page);
-      send(200, {
-        jsonrpc: "2.0",
-        id,
-        result: { content: [{ type: "text", text: messageText }], isError: true },
-      });
-    }
-  }
-
-  /**
-   * Names from the schema's `required` list that are absent or blank.
-   *
-   * Only presence is checked, not types: the schemas here are hand-written JSON
-   * Schema fragments and every tool coerces its own arguments. This is the last
-   * guard against a request that would otherwise act on an empty selector.
-   */
-  private missingArguments(tool: ToolDefinition, args: Record<string, unknown>): string[] {
-    const required = tool.inputSchema["required"];
-    if (!Array.isArray(required)) return [];
-    return required.filter((name: unknown) => {
-      if (typeof name !== "string") return false;
-      // `confirm` is checked by the tool itself, which explains what it is for;
-      // a generic "missing argument" message would be worse there.
-      if (name === "confirm") return false;
-      const value = args[name];
-      if (value === undefined || value === null) return true;
-      return typeof value === "string" && value.trim() === "";
-    });
-  }
-
-  /**
-   * Arguments the tool's schema does not declare.
-   *
-   * `additionalProperties: false` 一直写在 schema 里，但此前只有客户端读它——端点
-   * 本身不校验，拼错或张冠李戴的字段静默落空：实测把 find 专属的 `hasText` 传给
-   * click，调用照常执行、点的是收窄前的第一个元素，调用方毫无察觉。在入口统一
-   * 拒绝而不是每个工具各自防：调用方立刻知道字段没有被用上，而不是事后对着错误
-   * 的结果猜。`update_settings` 是唯一声明 `additionalProperties: true` 的工具
-   * （开放键集、自带白名单），在这里自然放行。
-   */
-  private unknownArguments(tool: ToolDefinition, args: Record<string, unknown>): string[] {
-    if (tool.inputSchema["additionalProperties"] !== false) return [];
-    const properties = tool.inputSchema["properties"];
-    if (!properties || typeof properties !== "object") return [];
-    const known = new Set(Object.keys(properties as Record<string, unknown>));
-    return Object.keys(args).filter((key) => !known.has(key));
-  }
-
-  private gate(tool: ToolDefinition): string | undefined {
-    if (tool.kind === "read") return undefined;
-    if (tool.kind === "write" && !this.settings.allowWrite) {
-      return "写入权限已关闭，请在 Ensemble 设置的「AI 接入」里开启。";
-    }
-    if (tool.kind === "run" && !this.settings.allowRun) {
-      return "运行权限已关闭，请在 Ensemble 设置的「AI 接入」里开启。";
-    }
-    if (tool.kind === "danger" && !this.settings.allowDelete) {
-      return "删除权限已关闭，请在 Ensemble 设置的「AI 接入」里开启。";
-    }
-    return undefined;
-  }
-
-  /**
-   * The per-origin check for tools that send input to a page.
-   *
-   * Returns the page the tool names and the gate's verdict on it. Separated from
-   * the refusal message because an unlisted origin is not a dead end any more:
-   * the caller may ask the user about it, and that decision has to be made with
-   * the same page facts the policy used.
-   *
-   * A tool that declares `inputTarget` but whose surface cannot report the
-   * page's context is refused by the caller — the safe direction when the gate
-   * cannot see what it guards.
-   */
-  private originGate(
-    tool: ToolDefinition,
-    args: Record<string, unknown>,
-  ): { tabId: string; page: AiPageContext; denial?: AiWriteDenial } | undefined {
-    if (!tool.inputTarget) return undefined;
-    const surface = this.options.embedded;
-    if (!surface) return undefined;
-    let tabId: string | undefined;
-    try {
-      tabId = tool.inputTarget(args);
-    } catch {
-      // The tab lookup itself failed; the tool will report that properly.
-      return undefined;
-    }
-    if (!tabId) return undefined;
-    if (!surface.aiPageContext) {
-      return { tabId, page: { origin: "" }, denial: "unknown-origin" };
-    }
-    const page = surface.aiPageContext(tabId);
-    const denial = aiWriteDenial(page, this.aiPolicyArgs());
-    return { tabId, page, ...(denial ? { denial } : {}) };
-  }
-
-  /**
-   * Turns a gate verdict into either "go ahead" or the text to refuse with.
-   *
-   * Only one denial is worth asking about: an origin the user never decided on.
-   * A blocklist entry and a whole-profile "deny all" are decisions the user
-   * already made — re-asking them on every call would be nagging, and the answer
-   * would have nowhere to go that the policy does not already say. A page with
-   * no usable origin is not a place to operate on at all.
-   */
-  private async resolveOriginGate(
-    tool: ToolDefinition,
-    gate: { tabId: string; page: AiPageContext; denial?: AiWriteDenial },
-    args: Record<string, unknown>,
-  ): Promise<{ refusal?: string; approval?: AiApprovalOutcome }> {
-    const denial = gate.denial;
-    if (!denial) return {};
-    const message = aiWriteDenialMessage(denial, gate.page.origin);
-    if (denial !== "daily-origin-unauthorized" || !this.options.approve) {
-      return { refusal: message };
-    }
-    const surface = this.options.embedded;
-    const facts = surface?.actionFacts?.(gate.tabId);
-    const action = this.approvalAction(tool, args);
-    const decision = await this.options.approve({
-      tool: tool.name,
-      // The window translates `actionKey`; this plain-language fallback is only
-      // what the log and the audit file keep, where the reader is the user
-      // scanning a history rather than a renderer with an i18n table.
-      summary: describeToolAction(tool.name, args),
-      origin: gate.page.origin,
-      siteName: this.siteNameOf(gate.page.origin),
-      context: this.contextOf(facts),
-      tabTitle: facts?.title ?? "",
-      actionKey: action.actionKey,
-      ...(action.actionParams ? { actionParams: action.actionParams } : {}),
-    });
-    switch (decision) {
-      case "allow-once":
-        return { approval: decision };
-      case "allow-session":
-        // Memory only. The user said "this session"; writing it to disk would
-        // silently upgrade the answer to one they did not give.
-        this.sessionGrants.add(gate.page.origin);
-        this.options.onChange?.();
-        return { approval: decision };
-      case "allow-always": {
-        // The stored list is what the settings page edits, so "always" goes
-        // there — one place to change your mind, and it survives a restart.
-        const origins = [...new Set([...this.settings.aiOrigins, gate.page.origin])];
-        this.settings = { ...this.settings, aiOrigins: origins };
-        saveMcpSettings(this.options.settingsPath, this.settings);
-        this.options.onChange?.();
-        return { approval: decision };
-      }
-      case "deny":
-        return {
-          refusal: `用户拒绝了这次操作，来源 ${gate.page.origin} 仍为只读。请停下来把情况告诉用户，不要重试，也不要换一个工具绕过。`,
-          approval: decision,
-        };
-    }
-  }
-
-  /** One line naming what the call is about to do, for the authorization window. */
-  private approvalAction(
-    tool: ToolDefinition,
-    args: Record<string, unknown>,
-  ): { actionKey: string; actionParams?: Record<string, string> } {
-    const named = (value: unknown): string | undefined =>
-      typeof value === "string" && value.trim() ? value.trim() : undefined;
-    const target =
-      named(args["label"]) ?? named(args["text"]) ?? named(args["selector"]) ?? named(args["role"]);
-    switch (tool.name) {
-      case "click_browser_element":
-        return target
-          ? { actionKey: "app.aiApprovalActionClick", actionParams: { target } }
-          : { actionKey: "app.aiApprovalActionClickPage" };
-      case "type_browser_text":
-        // The text itself is never carried: it may be a password the AI is about
-        // to type, and the window is a renderer. Naming the field is enough for
-        // the person to decide.
-        return target
-          ? { actionKey: "app.aiApprovalActionType", actionParams: { target } }
-          : { actionKey: "app.aiApprovalActionTypePage" };
-      case "fill_browser_form":
-        return { actionKey: "app.aiApprovalActionFillForm" };
-      case "fill_browser_login":
-        return { actionKey: "app.aiApprovalActionFillLogin" };
-      case "evaluate_browser_page":
-      case "run_browser_script":
-        return { actionKey: "app.aiApprovalActionEvaluate" };
-      case "run_flow":
-        return {
-          actionKey: "app.aiApprovalActionFlow",
-          ...(named(args["flowName"]) ? { actionParams: { target: named(args["flowName"])! } } : {}),
-        };
-      default:
-        return { actionKey: "app.aiApprovalActionGeneric" };
-    }
-  }
-
-  /** Site name for an origin, or "" when the workspace has no site there. */
-  private siteNameOf(origin: string): string {
-    try {
-      return this.options.service.findSiteByOrigin(origin)?.name ?? "";
-    } catch {
-      return "";
-    }
-  }
-
-  /**
-   * Which profile or account the page belongs to, in words.
-   *
-   * The window shows this so a decision about "this site" is made knowing what
-   * is signed in there — an origin alone does not say whether it is the everyday
-   * profile or a test account's session.
-   */
-  private contextOf(facts: { identityId?: string; profileId?: string; clean?: boolean } | undefined): string {
-    if (!facts) return "";
-    try {
-      if (facts.identityId) {
-        const identity = this.options.service.findIdentity(facts.identityId);
-        return identity ? `账号 · ${identity.name}` : "账号";
-      }
-      if (facts.clean) return "干净身份";
-      const snapshot = this.options.service.snapshot();
-      const profile = (snapshot.settings.profiles ?? []).find((item) => item.id === facts.profileId);
-      return profile ? `身份 · ${profile.name}` : "默认身份";
-    } catch {
-      return "";
-    }
-  }
-
-  /**
-   * The allow list plus the addresses the workspace already knows.
-   *
-   * `knownUrls` is what makes navigation checkable at all: a site's base URL and
-   * a bookmark are destinations the user named, so moving there is not the AI
-   * being talked into something by a page.
-   */
-  private aiPolicyArgs(): { dailyMode: AiDailyMode; listedOrigins: string[]; knownUrls: string[] } {
-    let knownUrls: string[] = [];
-    try {
-      const snapshot = this.options.service.snapshot();
-      knownUrls = [
-        ...snapshot.sites.map((site) => site.baseUrl),
-        ...snapshot.bookmarks.map((bookmark) => bookmark.url),
-      ];
-    } catch {
-      knownUrls = [];
-    }
-    return {
-      dailyMode: this.settings.aiMode,
-      listedOrigins: aiEffectiveOrigins(
-        this.settings.aiMode,
-        this.settings.aiOrigins,
-        this.sessionGrants,
-      ),
-      knownUrls,
-    };
-  }
-
-  /**
-   * The arguments as they may be written to the audit log.
-   *
-   * A tool reports `secret: true` when it typed into a password field: the
-   * parameter is called `text`, so name-based redaction cannot see it, and a
-   * brand-new credential (creating a tenant account) has no stored value that
-   * `fill_browser_login` could use instead.
-   */
-  private auditArgs(args: unknown, output: unknown): unknown {
-    if (typeof args !== "object" || args === null) return args;
-    const masked: Record<string, unknown> = { ...(args as Record<string, unknown>) };
-    const result = output as { secret?: unknown; filled?: Array<{ secret?: unknown }> } | null;
-    if (typeof result === "object" && result !== null && result.secret === true) {
-      if (typeof masked["text"] === "string") masked["text"] = "[redacted]";
-      return masked;
-    }
-    // A form fill reports one entry per field. Only the fields that turned out to
-    // be password inputs get masked; the rest of the form is ordinary text and
-    // stays readable in the log.
-    const secrets = new Set<number>();
-    if (typeof result === "object" && result !== null && Array.isArray(result.filled)) {
-      result.filled.forEach((item, index) => {
-        if (item?.secret === true) secrets.add(index);
-      });
-    }
-    if (secrets.size === 0 || !Array.isArray(masked["fields"])) return masked;
-    masked["fields"] = (masked["fields"] as unknown[]).map((field, index) => {
-      if (!secrets.has(index) || typeof field !== "object" || field === null) return field;
-      return { ...(field as Record<string, unknown>), value: "[redacted]" };
-    });
-    return masked;
-  }
-
-  private audit(
-    tool: string,
-    args: unknown,
-    ok: boolean,
-    error?: string,
-    page?: { origin: string; tabId: string },
-  ): void {
-    try {
-      mkdirSync(dirname(this.options.auditPath), { recursive: true });
-      appendFileSync(
-        this.options.auditPath,
-        `${JSON.stringify({
-          at: new Date().toISOString(),
-          tool,
-          args: redactMcpArgs(args),
-          ok,
-          // Which site and which page the call touched, not just which tool ran.
-          // Reading the log to answer "what did the AI do on this site / in this
-          // window" is the point of having one; without the tab id the answer
-          // needs a join against time windows as soon as two windows are open.
-          ...(page ? { origin: page.origin, tabId: page.tabId } : {}),
-          ...(error ? { error } : {}),
-        })}\n`,
-        { encoding: "utf8", mode: 0o600 },
-      );
-    } catch {
-      // Audit logging must never break a tool call.
-    }
-  }
-
-  /**
-   * The page a tool is about to act on, if it names one.
-   *
-   * Reported to the live listener as well, so the dock can show that an AI is
-   * working in a page while it happens rather than only in the log afterwards.
-   *
-   * Both the origin and the tab id come back: the origin answers "which site did
-   * the AI touch" (the permission unit), the tab answers "which page" (the unit
-   * the dock's badge counts and the unit a reader of the log actually wants when
-   * two windows of one site are open).
-   */
-  /**
-   * One call's arguments and result, small enough to keep in the activity log.
-   *
-   * Arguments go through the same secret handling as the audit log first. A
-   * typed value is always masked: `type_browser_text`'s `text` may be a password
-   * the AI was handed, and the detail view is a renderer surface.
-   */
-  private activityDetail(
-    tool: string,
-    args: Record<string, unknown>,
-    output: unknown,
-  ): AiActivityDetail {
-    const masked = this.auditArgs(args, output);
-    const redacted =
-      typeof masked === "object" && masked !== null
-        ? (redactMcpArgs(masked) as Record<string, unknown>)
-        : {};
-    if (tool === "type_browser_text" && "text" in redacted) redacted["text"] = "[redacted]";
-    const bounded = boundActivityValue(redacted) as Record<string, unknown>;
-    const result = previewActivityResult(output);
-    return {
-      at: new Date().toISOString(),
-      ...(Object.keys(bounded).length ? { args: bounded } : {}),
-      ...(result ? { result } : {}),
-    };
-  }
-
-  private notePageAction(
-    tool: ToolDefinition,
-    args: Record<string, unknown>,
-    ok: boolean,
-    originAuthorized: boolean,
-    approval?: AiApprovalOutcome,
-    error?: string,
-    output?: unknown,
-  ): { origin: string; tabId: string } | undefined {
-    const records = tool.recordsPageAction ?? Boolean(tool.inputTarget);
-    if (!records || !this.options.embedded?.aiPageContext) return undefined;
-    const target = tool.pageTarget ?? tool.inputTarget;
-    if (!target) return undefined;
-    let tabId: string | undefined;
-    let origin = "";
-    let facts: ReturnType<NonNullable<EmbeddedSurface["actionFacts"]>> | undefined;
-    try {
-      tabId = target(args);
-      if (!tabId) return undefined;
-      origin = this.options.embedded.aiPageContext(tabId).origin;
-      // The richer facts are optional on the surface, so a caller that cannot
-      // provide them logs the call with just the origin rather than failing.
-      facts = this.options.embedded.actionFacts?.(tabId);
-    } catch {
-      return undefined;
-    }
-    if (!origin) return undefined;
-    try {
-      this.options.onPageAction?.({
-        tool: tool.name,
-        tabId,
-        origin,
-        ok,
-        originAuthorized,
-        ...(facts?.siteId ? { siteId: facts.siteId } : {}),
-        ...(facts?.identityId ? { identityId: facts.identityId } : {}),
-        ...(facts?.profileId ? { profileId: facts.profileId } : {}),
-        ...(facts?.clean ? { clean: true } : {}),
-        ...(facts?.title ? { tabTitle: facts.title } : {}),
-        // Built here, from the same formatter the authorization card uses, so
-        // "what the AI asked to do" and "what it did" are the same sentence.
-        summary: describeToolAction(tool.name, args),
-        ...(ok || error ? { details: [this.activityDetail(tool.name, args, output)] } : {}),
-        ...(approval ? { approval } : {}),
-        ...(error ? { error } : {}),
-      });
-    } catch {
-      // A listener that throws must not turn a successful action into a failure.
-    }
-    return { origin, tabId };
+    await handleMcpHttpRequest(this.rpcHost(), request, response);
   }
 
   private fullToolList(): McpToolListEntry[] {
@@ -1218,12 +443,13 @@ export class McpServer {
   }
 
   private toolContext(): ToolContext {
+    const governance = this.governanceHost();
     return createToolContext({
       service: this.options.service,
       embedded: this.options.embedded,
       surface: () => this.embeddedSurface(),
-      browserOverview: () => this.browserOverview(),
-      aiPolicyArgs: () => this.aiPolicyArgs(),
+      browserOverview: () => buildBrowserOverview(this.options.embedded),
+      aiPolicyArgs: () => buildAiPolicyArgs(governance),
       runNamed: (name, args) => this.runNamed(name, args),
       exportAccounts: this.options.exportAccounts,
       importAccounts: this.options.importAccounts,
@@ -1248,39 +474,19 @@ export class McpServer {
     }
     return embedded;
   }
-
-  /**
-   * The embedded browser's part of the workspace summary.
-   *
-   * Reports what is open, not the whole surface state: the summary is read
-   * first and often, so it carries the few fields that answer "what can I work
-   * on". A host without the surface is reported as such rather than omitted —
-   * a missing key would read as "nothing is open".
-   */
-  private browserOverview(): Record<string, unknown> {
-    if (!this.options.embedded) return { available: false };
-    try {
-      const state = this.options.embedded.state();
-      const tabs = state.tabs.slice(0, WORKSPACE_SUMMARY_TAB_MAX).map((tab) => ({
-        id: tab.id,
-        title: tab.title,
-        url: tab.url,
-        ...(tab.identityId ? { identityId: tab.identityId } : {}),
-        ...(tab.viewId ? { viewId: tab.viewId } : {}),
-        active: tab.id === state.activeTabId,
-      }));
-      return {
-        available: true,
-        activeTabId: state.activeTabId ?? null,
-        tabs,
-        ...(state.tabs.length > WORKSPACE_SUMMARY_TAB_MAX ? { tabsTruncated: true } : {}),
-        views: (state.views ?? []).map((view) => ({ id: view.id, name: view.name, layoutId: view.layoutId })),
-      };
-    } catch (error) {
-      return { available: false, note: (error as Error).message };
-    }
-  }
 }
 
-export { DEV_DEFAULT_PORT, EVALUATE_RESULT_MAX_BYTES, aiEffectiveOrigins, defaultMcpSettings, describeToolAction, loadMcpSettings, newMcpToken, previewActivityResult, redactMcpArgs, saveMcpSettings, withoutPartition } from "./settings-audit";
+export {
+  aiEffectiveOrigins,
+  DEV_DEFAULT_PORT,
+  defaultMcpSettings,
+  describeToolAction,
+  EVALUATE_RESULT_MAX_BYTES,
+  loadMcpSettings,
+  newMcpToken,
+  previewActivityResult,
+  redactMcpArgs,
+  saveMcpSettings,
+  withoutPartition,
+} from "./settings-audit";
 export type { EmbeddedSurface } from "./types";

@@ -1,7 +1,22 @@
-import type { WebContents } from "electron";
 import type { DomSnapshot, ElementPoint, VisibilityProbe } from "@core/cdp/inspect";
-import { buildPressHitExpression } from "@core/cdp/inspect";
 import { withDeadline } from "@shared/async";
+import type { WebContents } from "electron";
+import {
+  type ClickPressHit,
+  dispatchClickSequence,
+  dispatchDragSequence,
+  dispatchHandleDialog,
+  dispatchKeyPress,
+  dispatchNamedKey,
+  dispatchPressWithModifiers,
+  dispatchSelectAll,
+  dispatchSetFiles,
+  EDIT_COMMANDS_BY_COMBO,
+  KEY_TABLE,
+  MODIFIER_KEYS,
+} from "./cdp-input";
+
+export { type ClickPressHit, EDIT_COMMANDS_BY_COMBO, KEY_TABLE, MODIFIER_KEYS };
 
 /**
  * Ceiling for one CDP command, when the caller does not name one.
@@ -24,22 +39,6 @@ export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
  * `Record<string, unknown>` would force every listener to narrow anyway.
  */
 export type CdpEventListener = (method: string, params: Record<string, unknown>) => void;
-
-/**
- * Where the press was about to land, read at press time.
- *
- * Produced by `clickAt` in the window between the pointer move and
- * `mousePressed` — the same instant Chromium resolves its own hit test — so it
- * is the trusted baseline for whether the click went to the target. `null` means
- * the page could not answer at that moment (a dialog up, a navigation mid-flight)
- * and the click was still dispatched; the caller then falls back to the
- * post-release read alone.
- */
-export interface ClickPressHit {
-  onTarget: boolean;
-  tag?: string;
-  text?: string;
-}
 
 /**
  * The command surface every displayed page is driven through.
@@ -157,7 +156,8 @@ export interface CdpExecutor {
    * 走的是另一条路由，在同一状态下仍然可达，所以它能在此时把值写进去。
    *
    * 只作为后备：IME 提交对中文、长文本、输入法组合都更准确，主路径仍是
-   * `insertText`，仅在回读发现值没变化时才退到这里。   */
+   * `insertText`，仅在回读发现值没变化时才退到这里。
+   */
   insertTextByKey?(text: string): Promise<void>;
   navigate(url: string): Promise<void>;
   key(key: string, code: string, keyCode: number): Promise<void>;
@@ -336,98 +336,16 @@ export class EmbeddedCdp implements CdpExecutor {
     }
   }
 
-  /**
-   * Puts files into a file input.
-   *
-   * The node id is resolved here rather than taken from the caller: `Runtime`
-   * object ids belong to one execution context, and a navigation invalidates
-   * them, so an id passed in from an earlier call is a coin flip. Resolving and
-   * using it in the same command is the only ordering that cannot race.
-   */
   async setFiles(selector: string, paths: string[]): Promise<void> {
-    const response = await this.send<{ result?: { objectId?: string } }>("Runtime.evaluate", {
-      expression: `document.querySelector(${JSON.stringify(selector)})`,
-    });
-    const objectId = response?.result?.objectId;
-    if (!objectId) throw new Error(`找不到文件输入框：${selector}`);
-    /*
-     * `backendNodeId`, not `nodeId`: `DOM.requestNode` only answers for nodes the
-     * DOM agent has already pushed to the client, which requires `DOM.enable`
-     * and a document snapshot. `DOM.describeNode` resolves a remote object's node
-     * directly, so it works on the first call and on every page.
-     */
-    const node = await this.send<{ node?: { backendNodeId?: number } }>("DOM.describeNode", {
-      objectId,
-    });
-    const backendNodeId = node?.node?.backendNodeId;
-    if (!backendNodeId) throw new Error(`找不到文件输入框：${selector}`);
-    await this.send("DOM.setFileInputFiles", { files: paths, backendNodeId });
+    await dispatchSetFiles(this, selector, paths);
   }
 
-  /**
-   * Drags between two points with intermediate moves.
-   *
-   * The count is not arbitrary: sortable lists decide "dropped above or below"
-   * from the last few moves, and a two-step drag reads as "teleported". Six moves
-   * is enough for those handlers to see a direction while staying one round trip
-   * per step — the whole drag is a few hundred milliseconds, which is also what a
-   * person's drag looks like.
-   */
   async dragFromTo(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: from.x,
-      y: from.y,
-      button: "left",
-      buttons: 1,
-      clickCount: 1,
-    });
-    const steps = 6;
-    for (let step = 1; step <= steps; step += 1) {
-      const x = Math.round(from.x + ((to.x - from.x) * step) / steps);
-      const y = Math.round(from.y + ((to.y - from.y) * step) / steps);
-      // `buttons: 1` on every move is what makes it a drag rather than a hover:
-      // HTML5 drag handlers and `dragover` only fire while a button is held.
-      await this.send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x,
-        y,
-        button: "left",
-        buttons: 1,
-      });
-    }
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: to.x,
-      y: to.y,
-      button: "left",
-      buttons: 0,
-      clickCount: 1,
-    });
+    await dispatchDragSequence(this, from, to);
   }
 
-  /**
-   * Answers the page's open JavaScript dialog.
-   *
-   * `Page.handleJavaScriptDialog` is the only way: the dialog lives in the
-   * browser's own UI, so no key event reaches it and no `Runtime.evaluate` runs
-   * while it is up (the page is blocked waiting for the answer). Passing
-   * `promptText` on an `alert`/`confirm` is harmless; Chromium ignores it.
-   */
   async handleDialog(accept: boolean, promptText?: string): Promise<void> {
-    await this.send(
-      "Page.handleJavaScriptDialog",
-      {
-        accept,
-        ...(promptText === undefined ? {} : { promptText }),
-      },
-      // Bounded, and shorter than the default ceiling: the command that *opened*
-      // the dialog is still waiting for its reply, and Chromium answers one
-      // session's commands in order — so this can queue behind that straggler.
-      // An unbounded wait would report success after 30 seconds of nothing.
-      { timeoutMs: 5_000 },
-    );
+    await dispatchHandleDialog(this, accept, promptText);
   }
 
   async send<T = unknown>(
@@ -551,22 +469,9 @@ export class EmbeddedCdp implements CdpExecutor {
    * | window minimised     | **stalls**             | works       |
    * | window fully hidden  | fails                  | fails       |
    *
-   * `Page.captureScreenshot` goes through the compositor, which stops producing
-   * frames for a view that is not on screen — so the call does not fail, it
-   * never returns. Trying it first is what made a screenshot of a page the user
-   * had switched away from cost a full 4-second timeout before falling back,
-   * every single time.
-   *
    * `preferRenderer` lets the caller say "this view is not on screen", so the
    * compositor path is skipped entirely instead of being timed out on. The
-   * fallback stays for the states this cannot predict.
-   *
-   * **Both paths are bounded.** `capturePage` used to be the one unguarded call
-   * in this class: it goes through the renderer's paint pipeline, which stalls
-   * in the same situations the compositor does, and a caller then waited out its
-   * own transport timeout with no idea what had happened. A stalled capture is
-   * reported as a deadline like any other — the page is busy, not broken — and
-   * the MCP layer turns that into a `page-busy` result rather than a hard error.
+   * fallback stays for the states this cannot predict. Both paths are bounded.
    */
   async screenshot(
     options: {
@@ -581,11 +486,7 @@ export class EmbeddedCdp implements CdpExecutor {
     const budget = Math.max(500, options.timeoutMs ?? 8_000);
     const fromRenderer = async (): Promise<Buffer> => {
       if (this.contents.isDestroyed()) throw new Error("页面已关闭");
-      const image = await withDeadline(
-        this.contents.capturePage(),
-        budget,
-        "页面画面采集没有返回",
-      );
+      const image = await withDeadline(this.contents.capturePage(), budget, "页面画面采集没有返回");
       if (image.isEmpty()) throw new Error("窗口不可见，无法截图");
       return format === "jpeg" ? image.toJPEG(options.quality ?? 80) : image.toPNG();
     };
@@ -599,9 +500,7 @@ export class EmbeddedCdp implements CdpExecutor {
           {
             format,
             ...(format === "jpeg" ? { quality: options.quality ?? 80 } : {}),
-            ...(options.clip
-              ? { clip: { ...options.clip, scale: options.clip.scale ?? 1 } }
-              : {}),
+            ...(options.clip ? { clip: { ...options.clip, scale: options.clip.scale ?? 1 } } : {}),
           },
           // The compositor path answers in tens of milliseconds or never. Four
           // seconds is the window in which a real answer could still arrive.
@@ -624,41 +523,7 @@ export class EmbeddedCdp implements CdpExecutor {
   }
 
   async clickAt(x: number, y: number): Promise<ClickPressHit | null> {
-    // A move first: Chromium resolves the hit target from the last pointer
-    // position, so dispatching press/release at a spot the mouse never visited
-    // can land on nothing and the page's own handler never runs.
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
-    /*
-     * Read the hit at the instant the press is about to happen. After
-     * `mouseReleased` a page that swaps its DOM in the click's handler makes the
-     * read-back see the replacement element, which reported misses for clicks
-     * that landed and worked. A read failure here must not cancel the click:
-     * a dialog opening between the move and this evaluate leaves the press
-     * perfectly valid, only unverifiable at press time.
-     */
-    let pressHit: ClickPressHit | null = null;
-    try {
-      pressHit = await this.evaluate<ClickPressHit>(buildPressHitExpression(x, y));
-    } catch {
-      pressHit = null;
-    }
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x,
-      y,
-      button: "left",
-      buttons: 1,
-      clickCount: 1,
-    });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x,
-      y,
-      button: "left",
-      buttons: 0,
-      clickCount: 1,
-    });
-    return pressHit;
+    return dispatchClickSequence(this, x, y);
   }
 
   /**
@@ -701,78 +566,13 @@ export class EmbeddedCdp implements CdpExecutor {
     });
   }
 
-  /**
-   * Presses a key with modifiers held, in the order a person does it.
-   *
-   * Chromium derives the modifier state from which keys are down, so the mask on
-   * the target event alone is not enough: the browser's own state would still say
-   * nothing is held. Pressing the modifier keys first, then the target with the
-   * mask, then releasing in reverse, is what makes `ctrlKey` / `shiftKey` true on
-   * the keydown handlers that read them.
-   *
-   * The modifier keys themselves are derived from the same bit field the caller
-   * passes, so "Ctrl+Shift+S" needs one number rather than a list of key presses
-   * that has to agree with it.
-   *
-   * Known editing combinations additionally carry `commands` on the keyDown.
-   * The keydown's own default action edits only the DOM selection; the input
-   * pipeline that the next `Input.insertText` (an IME commit) reads from never
-   * learns about it, so a Ctrl+A followed by typing appended instead of
-   * replaced — measured on Electron 45. `commands` runs the same editing command
-   * through the input pipeline, where both the IME state and later editing
-   * commands see the result. The keydown still reaches the page first, so
-   * handlers that observe or prevent it behave as before.
-   */
   async pressWithModifiers(
     key: string,
     code: string,
     keyCode: number,
     modifiers: number,
   ): Promise<void> {
-    const commands = EDIT_COMMANDS_BY_COMBO[`${modifiers}:${key}`];
-    const held = MODIFIER_KEYS.filter((entry) => (modifiers & entry.mask) !== 0);
-    for (const modifier of held) {
-      await this.send("Input.dispatchKeyEvent", {
-        type: "rawKeyDown",
-        key: modifier.key,
-        code: modifier.code,
-        windowsVirtualKeyCode: modifier.keyCode,
-        nativeVirtualKeyCode: modifier.keyCode,
-        modifiers,
-      });
-    }
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-      modifiers,
-      // The editing command runs in the pipeline — the same layer a later
-      // `Input.insertText` (an IME commit) reads its selection from, which is
-      // what makes "select all, then type" replace. Without `commands` the
-      // keydown's own default action edits only the DOM selection, which the
-      // pipeline never sees (measured on Electron 45).
-      ...(commands ? { commands } : {}),
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-      modifiers,
-    });
-    for (const modifier of [...held].reverse()) {
-      await this.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key: modifier.key,
-        code: modifier.code,
-        windowsVirtualKeyCode: modifier.keyCode,
-        nativeVirtualKeyCode: modifier.keyCode,
-        modifiers: modifiers & ~modifier.mask,
-      });
-    }
+    await dispatchPressWithModifiers(this, key, code, keyCode, modifiers);
   }
 
   /**
@@ -793,132 +593,16 @@ export class EmbeddedCdp implements CdpExecutor {
   }
 
   async key(key: string, code: string, keyCode: number): Promise<void> {
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-    });
+    await dispatchKeyPress(this, key, code, keyCode);
   }
 
-  /**
-   * Selects the focused field's contents.
-   *
-   * `commands` is Chromium's own editing command; a plain "a" key press without
-   * a text payload produces no editing action on its own, which is how "clear
-   * before typing" ended up doing nothing and appending the new value instead.
-   */
   async selectAll(): Promise<void> {
-    await this.send("Input.dispatchKeyEvent", {
-      type: "rawKeyDown",
-      key: "a",
-      code: "KeyA",
-      modifiers: 2,
-      windowsVirtualKeyCode: 65,
-      nativeVirtualKeyCode: 65,
-      commands: ["selectAll"],
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: "a",
-      code: "KeyA",
-      modifiers: 2,
-      windowsVirtualKeyCode: 65,
-      nativeVirtualKeyCode: 65,
-    });
+    await dispatchSelectAll(this);
   }
 
-  /**
-   * Presses a key by its human name (Enter, Escape, Tab, …).
-   *
-   * `Input.dispatchKeyEvent` needs four fields that have to agree with each
-   * other — key, code, virtual key code, and a text payload for keys that
-   * produce one. Sending Enter without `text` leaves inputs that listen for the
-   * character (search boxes, chat composers) unfired, which reads as "the key did
-   * nothing". This table is the single place that mapping lives.
-   */
   async pressNamedKey(name: string): Promise<void> {
-    const key = KEY_TABLE[name];
-    if (!key) throw new Error(`不支持的按键：${name}`);
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key: key.key,
-      code: key.code,
-      windowsVirtualKeyCode: key.keyCode,
-      nativeVirtualKeyCode: key.keyCode,
-      ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
-    });
-    await this.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: key.key,
-      code: key.code,
-      windowsVirtualKeyCode: key.keyCode,
-      nativeVirtualKeyCode: key.keyCode,
-    });
+    const entry = KEY_TABLE[name];
+    if (!entry) throw new Error(`不支持的按键：${name}`);
+    await dispatchNamedKey(this, entry);
   }
 }
-
-/**
- * Editing commands carried on the keyDown for known modifier combinations.
- *
- * Keyed by `${modifiers}:${key}` — the same bit field the caller passes. These
- * run through the input pipeline (see the note in `pressWithModifiers`), which
- * is what makes the combination's effect visible to the IME commit that a later
- * `Input.insertText` performs. Kept to the combinations Chromium maps to plain
- * editing commands on every platform; anything else (browser-level shortcuts,
- * tab management) stays with the keydown's own default handling.
- */
-export const EDIT_COMMANDS_BY_COMBO: Record<string, string[]> = {
-  "2:a": ["selectAll"],
-  "2:c": ["copy"],
-  "2:x": ["cut"],
-  "2:v": ["paste"],
-  "2:z": ["undo"],
-  "10:z": ["redo"],
-};
-
-/**
- * Chromium's modifier bit field, as the key each bit stands for.
- *
- * The numbers are the protocol's, not ours: `Input.dispatchKeyEvent` and
- * `Input.dispatchMouseEvent` both take this mask, so a click that holds Ctrl and
- * a keypress that holds Ctrl agree because they read from the same table. A
- * second copy of these values anywhere else would drift the moment one of them
- * was fixed.
- */
-export const MODIFIER_KEYS: Array<{ mask: number; key: string; code: string; keyCode: number }> = [
-  { mask: 1, key: "Alt", code: "AltLeft", keyCode: 18 },
-  { mask: 2, key: "Control", code: "ControlLeft", keyCode: 17 },
-  { mask: 4, key: "Meta", code: "MetaLeft", keyCode: 91 },
-  { mask: 8, key: "Shift", code: "ShiftLeft", keyCode: 16 },
-];
-
-/**
- * Key names a flow may press.
- *
- * Kept next to the dispatcher rather than in `shared/` because the codes are
- * Chromium's, not the product's: a second copy elsewhere would drift.
- */
-export const KEY_TABLE: Record<
-  string,
-  { key: string; code: string; keyCode: number; text?: string }
-> = {
-  Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
-  Escape: { key: "Escape", code: "Escape", keyCode: 27 },
-  Tab: { key: "Tab", code: "Tab", keyCode: 9 },
-  Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
-  Delete: { key: "Delete", code: "Delete", keyCode: 46 },
-  ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
-  ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
-  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
-  ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
-  " ": { key: " ", code: "Space", keyCode: 32, text: " " },
-};

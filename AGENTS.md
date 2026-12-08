@@ -12,7 +12,7 @@
 
 1. 用户当前明确要求
 2. 数据正确性、账号隔离、凭据安全
-3. 现有架构边界（`core` 不依赖 Electron、浏览器不由 Electron 渲染）
+3. 现有架构边界（`core` 不依赖 Electron、被测页面不进管理台 `BrowserWindow` 的特权上下文）
 4. 局部便利
 
 本文件中的「必须 / 禁止」是硬约束；「默认 / 优先」是一般策略，偏离时必须说明理由。
@@ -35,7 +35,7 @@ pnpm dist             # 打包三平台产物到 release/
 
 ## 强制约束
 
-1. **浏览器有两种表面：内置为默认，外部为保真校验**（ADR `0006-embedded-browser-first`）。内置用 `WebContentsView` 承载被测页面，服务 AI 驱动、静默运行、录制与并排对比；外部驱动系统真实浏览器，用于确认「在用户真实环境里也一样」。两种表面共用身份/凭据/场景模型，**切换必须由用户显式触发**，不得静默重建登录态。内置 view 必须 `nodeIntegration: false`、`contextIsolation: true`、`sandbox: true`，不挂带权限的 preload；被测页面不得塞进管理台自己的 `BrowserWindow` 渲染进程。
+1. **浏览器有两种表面：内置为默认，外部为保真校验**（ADR `0006-embedded-browser-first`）。内置页面的宿主是主窗口渲染进程里的 `<webview>` guest（ADR `0011-webview-cdp-on-guest-pivot`），控制面走主进程 `webContents.debugger` 的 CDP，服务 AI 驱动、静默运行、录制与并排对比；外部驱动系统真实浏览器，用于确认「在用户真实环境里也一样」。两种表面共用身份/凭据/场景模型，**切换必须由用户显式触发**，不得静默重建登录态。guest 在 `will-attach-webview` 里强制 `nodeIntegration: false`、`contextIsolation: true`、`sandbox: true`、`nodeIntegrationInSubFrames: false`，不挂带权限的 preload；被测页面不得进入管理台自己的 `BrowserWindow` 渲染进程的特权上下文。
 2. **`src/core/` 不允许 import `electron`。** 核心层要能在纯 Node 下测试，并为未来 CLI/CI 复用保留可能性。系统能力（safeStorage、screen、clipboard）由主进程注入。由 `tests/contracts/core-isolation.test.ts` 守护。
 3. **每个身份一个独立 profile 目录**，路径 `<userData>/profiles/<envId>/<identityId>`。禁止两个身份共用 profile，禁止指向用户日常浏览器的 profile。
 4. **凭据绝不进入渲染进程。** IPC 不返回明文密码；填充在主进程通过 CDP 完成；日志不打印密码或页面内容。

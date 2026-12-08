@@ -694,16 +694,16 @@ export const messages = {
       searchEngineSetting: "默认搜索引擎",
       searchEngineNote:
         "新标签页的搜索框和地址栏里的文字默认用它。新标签页里也可以直接切换，或添加自定义引擎（模板用 %s 表示搜索词）。",
-      launchInterval: "视图启动间隔",
+      launchInterval: "窗口启动间隔",
       launchIntervalNote:
-        "同一视图里两个窗口之间的等待时间，默认 0（连续打开）。设备较慢或站点扛不住并发时可以调高，最多 5000 毫秒。",
+        "连续启动多个浏览器窗口时，相邻两个窗口之间的等待时间，默认 0（连续打开）。设备较慢或站点扛不住并发时可以调高，最多 5000 毫秒。",
       on: "开启",
       off: "关闭",
       autoFillLaunchNote:
-        "开启后，启动账号或视图时窗口会自动填入已保存的账号密码，并提示页面上还有哪些未配置的输入框。",
+        "开启后，启动账号时（含批量启动）窗口会自动填入已保存的账号密码，并提示页面上还有哪些未配置的输入框。",
       restoreView: "启动时恢复上次视图",
       restoreViewNote:
-        "开启后，下次打开应用会在内置浏览器里按原布局恢复上次使用的视图。默认关闭，避免冷启动时突然拉起一屏页面。",
+        "开启后，下次打开应用会在内置浏览器里恢复上次启动的视图。默认关闭，避免冷启动时突然拉起一批页面。",
       overlaySetting: "运行浏览器悬浮条",
       overlaySettingNote:
         "有窗口运行时在桌面角落显示一个置顶小条，列出所有运行中的账号，点一下即可切到对应窗口。可以收起成一个小方块：只剩数字、不占地方，拖动后自动贴边，需要操作时点一下再展开。悬浮条本身没有关闭按钮，右键可以选择收起或隐藏，也可以回到这里重新打开。",
@@ -1929,16 +1929,16 @@ export const messages = {
       searchEngineSetting: "Default search engine",
       searchEngineNote:
         "Used by the new-tab search box and by text typed into the address bar. You can switch it on the new tab itself, or add a custom engine there (%s stands for the query).",
-      launchInterval: "View launch interval",
+      launchInterval: "Window launch interval",
       launchIntervalNote:
-        "Wait between two windows of the same view. The default is 0 (back to back); raise it when the machine or the site under test cannot take the burst. At most 5000 ms.",
+        "Wait between two windows when several are launched in a row. The default is 0 (back to back); raise it when the machine or the site under test cannot take the burst. At most 5000 ms.",
       on: "On",
       off: "Off",
       autoFillLaunchNote:
-        "When enabled, launching an account or view fills saved credentials automatically and reports any inputs still unconfigured.",
+        "When enabled, launching an account (singly or in a batch) fills saved credentials automatically and reports any inputs still unconfigured.",
       restoreView: "Restore last view on start",
       restoreViewNote:
-        "Reopens the last used view in its saved layout inside the built-in browser on the next start. Off by default, so a cold start never dumps a screen full of pages unannounced.",
+        "Reopens the last launched view in the built-in browser on the next start. Off by default, so a cold start never dumps a batch of pages unannounced.",
       overlaySetting: "Running browsers overlay",
       overlaySettingNote:
         "Shows a small always-on-top strip listing every running account. Click one to raise its window. It can collapse into a small square that shows only a number, snaps to the screen edge after you drag it, and expands again on click. The strip has no close button of its own — right-click it to collapse or hide, or turn it back on here.",

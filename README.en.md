@@ -11,7 +11,7 @@ fill, screenshot — while you watch and take over any time.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/OneFanki/ensemble/actions/workflows/ci.yml/badge.svg)](https://github.com/OneFanki/ensemble/actions/workflows/ci.yml)
-[![Electron](https://img.shields.io/badge/Electron-44-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 
 <p align="center">
@@ -116,8 +116,6 @@ a first-launch warning is expected:
 
 - **Windows**: SmartScreen → More info → Run anyway
 - **macOS**: right-click the app → Open, or `xattr -dr com.apple.quarantine /Applications/Ensemble.app`
-
-> This is 0.x software; interfaces and data formats may change.
 
 ## Development
 

@@ -39,17 +39,17 @@ docs(readme): 补充 Wayland 窗口定位限制
 标题都由它派生。发布是自动的——**合入 main 时版本号变了，就会发一版**；版本号没变，合并只
 是普通提交，不会产生重复 Release。
 
-什么时候动版本号（语义化版本，当前处于 0.x）：
+什么时候动版本号（语义化版本）：
 
 | 改动 | 版本号 | 例子 |
 | --- | --- | --- |
-| 新功能，或破坏性变更（数据格式、导出文件、MCP 接口不兼容） | 升 minor | `0.1.3` → `0.2.0` |
-| 修复、文档、内部重构，无行为变化 | 升 patch | `0.2.0` → `0.2.1` |
+| 破坏性变更（数据格式、导出文件、MCP 接口不兼容，用户需要重新导入配置或重建 profile） | 升 major | `2.4.1` → `3.0.0` |
+| 新功能，或兼容的行为变化 | 升 minor | `2.4.0` → `2.5.0` |
+| 修复、文档、内部重构，无行为变化 | 升 patch | `2.4.0` → `2.4.1` |
 | 纯 CI / 依赖 / 注释，用户感知不到 | 不升 | — |
 
-0.x 阶段 semver 允许把破坏性变更放进 minor，所以功能与破坏性变更共用同一档；等 1.0 之后
-再拆分到 major。现在的判定从宽：只要用户需要重新导入配置或重建 profile，就必须升 minor，
-并在 Release notes 里写清迁移方式。
+只要用户需要重新导入配置或重建 profile，就是破坏性变更，必须升 major，并在 Release notes
+里写清迁移方式。
 
 ### Release notes come from CHANGELOG.md
 
@@ -61,11 +61,11 @@ GitHub Release 的正文不是自动生成的提交列表，而是从仓库根�
 
 ```bash
 # 1. 把 [未发布] 改成正式版本号，并把改动归到这一节
-#    ## [未发布]  ->  ## [0.4.0] - 2026-10-21
+#    ## [未发布]  ->  ## [2.5.0] - 2026-10-21
 # 2. 顶部补一个新的空 [未发布] 小节
 pnpm version patch --no-git-tag-version   # 或 minor / 手动改
 git add package.json CHANGELOG.md
-git commit -m "chore(build): 版本号 0.4.0"
+git commit -m "chore(build): 版本号 2.5.0"
 ```
 
 写作约定：
@@ -94,7 +94,8 @@ tag 由 `.github/workflows/release.yml` 在构建成功后创建，手动推会�
 
 ## Conventions worth knowing
 
-- **用户可见文案必须走 `src/renderer/src/i18n/index.ts`**，同时补 `zh` 和 `en`。
+- **用户可见文案必须写在 `src/renderer/src/i18n/messages.ts`**（入口是
+  `src/renderer/src/i18n/index.ts`），同时补 `zh` 和 `en`。
   组件里用 `$t(...)` 或 `useI18n()`，store 里用 `tr(...)`。
 - **凭据相关代码不能引入明文回退**，也不能把密码放进 IPC 返回值或日志。
 - **新增浮层要对齐既有层级**：遮罩 70、弹窗 71、toast 100。

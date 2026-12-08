@@ -10,7 +10,7 @@ AI 通过 MCP 驱动这些页面，你随时看得见、随时接手。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/OneFanki/ensemble/actions/workflows/ci.yml/badge.svg)](https://github.com/OneFanki/ensemble/actions/workflows/ci.yml)
-[![Electron](https://img.shields.io/badge/Electron-44-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 
 <p align="center">
@@ -99,8 +99,6 @@ AI 能建站点、录账号，也能直接驱动内置浏览器：读页面、�
 
 - **Windows**：SmartScreen 点「更多信息 → 仍要运行」
 - **macOS**：右键应用 →「打开」，或 `xattr -dr com.apple.quarantine /Applications/Ensemble.app`
-
-> 当前为 0.x 阶段，接口与数据格式可能变化。
 
 ## 开发
 

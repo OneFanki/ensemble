@@ -130,6 +130,7 @@ export interface FlowRunnerHost {
     },
   ): Promise<WaitResult>;
   attributes(tabId: string, target: TargetInput, names?: string[]): Promise<unknown>;
+  visibility(tabId: string, target: TargetInput): Promise<{ visible?: boolean }>;
   readPageActivity(tabId: string): Promise<PageActivity>;
   readRequests(
     tabId: string,
@@ -265,16 +266,32 @@ async function settleNavigation(
 }
 
 function buildScriptActions(
+  host: FlowRunnerHost,
+  tabId: string,
+  tab: FlowRunnerTab,
   runStep: (step: FlowStep) => Promise<FlowStepOutcome>,
 ): FlowScriptActions {
   const asStep = (input: FlowScriptTarget): FlowStep => {
     if (typeof input === "string") return { action: "click", selector: input };
     return { action: "click", ...input };
   };
+  const asTarget = (input: FlowScriptTarget): TargetInput => targetOf(asStep(input));
   return {
     navigate: (url) => runStep({ action: "navigate", url }),
+    back: () => runStep({ action: "back" }),
+    forward: () => runStep({ action: "forward" }),
+    reload: () => runStep({ action: "reload" }),
+    url: () => {
+      try {
+        return tab.view.webContents.getURL();
+      } catch {
+        return "";
+      }
+    },
     click: (target) => runStep(asStep(target)),
     fill: (target, value) => runStep({ ...asStep(target), action: "fill", value }),
+    type: (target, value, submit) =>
+      runStep({ ...asStep(target), action: "type", value, ...(submit ? { submit: true } : {}) }),
     select: (target, option) => runStep({ ...asStep(target), action: "select", option }),
     press: (key) => runStep({ action: "press", key }),
     hover: (target) => runStep({ ...asStep(target), action: "hover" }),
@@ -292,14 +309,10 @@ function buildScriptActions(
     drag: (from, to) => {
       const endpoint = (input: FlowScriptTarget, end: "from" | "to") => {
         const target = typeof input === "string" ? { selector: input } : input;
-        const selector = target.selector;
-        const text = target.text;
-        if (selector || text) {
-          return end === "from"
-            ? { ...(selector ? { fromSelector: selector } : {}), ...(text ? { fromText: text } : {}) }
-            : { ...(selector ? { toSelector: selector } : {}), ...(text ? { toText: text } : {}) };
-        }
-        throw new Error("drag 的端点要用 selector 或 text 定位");
+        if (!target.selector && !target.text) throw new Error("drag 的端点要用 selector 或 text 定位");
+        return end === "from"
+          ? { ...(target.selector ? { fromSelector: target.selector } : {}), ...(target.text ? { fromText: target.text } : {}) }
+          : { ...(target.selector ? { toSelector: target.selector } : {}), ...(target.text ? { toText: target.text } : {}) };
       };
       return runStep({ action: "drag", ...endpoint(from, "from"), ...endpoint(to, "to") });
     },
@@ -312,13 +325,27 @@ function buildScriptActions(
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }),
     read: async (target, as) => {
-      const outcome = await runStep({
-        ...asStep(target),
-        action: "read",
-        ...(as ? { as } : {}),
-      });
+      const outcome = await runStep({ ...asStep(target), action: "read", ...(as ? { as } : {}) });
       return outcome.value ?? "";
     },
+    readAttr: async (target, name) => {
+      const res = (await host.attributes(tabId, asTarget(target), name ? [name] : undefined)) as {
+        secret?: true;
+        value?: string;
+        text?: string;
+        attributes?: Record<string, string | null>;
+      };
+      if (res.secret) return "[redacted]";
+      if (name) return res.attributes?.[name] ?? null;
+      return res.value ?? res.text ?? "";
+    },
+    isVisible: async (target) => {
+      const probe = await host.visibility(tabId, asTarget(target));
+      return probe.visible === true;
+    },
+    evaluate: <T = unknown>(expression: string) => host.evaluate<T>(tabId, expression),
+    screenshot: (target) =>
+      host.screenshot(tabId, target ? { target: asTarget(target) } : undefined),
   };
 }
 
@@ -654,7 +681,7 @@ export async function runEmbeddedFlow(
           vars,
           params: flowParams,
           budgetMs: budget,
-          actions: buildScriptActions(runStepAction),
+          actions: buildScriptActions(host, tabId, tab, runStepAction),
         });
         const value = flowScriptValueToString(outcome.value);
         if (step.as) vars[step.as] = value;

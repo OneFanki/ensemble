@@ -6608,6 +6608,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
         fillLogin: (id) => this.fillLogin(id),
         wait: (id, opts) => this.wait(id, opts),
         attributes: (id, target, names) => this.attributes(id, target, names),
+        visibility: (id, target) => this.visibility(id, target),
         readPageActivity: (id) => this.readPageActivity(id),
         readRequests: (id, opts) => this.readRequests(id, opts),
         snapshotDom: (id) => this.snapshotDom(id),

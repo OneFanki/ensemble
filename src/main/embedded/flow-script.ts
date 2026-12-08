@@ -1,5 +1,6 @@
 import vm from "node:vm";
 import type { FlowTarget, WaitCondition } from "@shared/flows";
+import { createPlaywrightExpect, createPlaywrightPage } from "./playwright-page";
 
 /**
  * 流程 script 步骤的执行器：脚本在 `node:vm` 的新 context 里编排动作原语。
@@ -33,8 +34,13 @@ export type FlowScriptTarget = FlowTarget | string;
 /** 脚本能调用的动作原语。签名与对应的流程步骤一一对应，实现由 browser.ts 注入。 */
 export interface FlowScriptActions {
   navigate(url: string): Promise<unknown>;
+  back?(): Promise<unknown>;
+  forward?(): Promise<unknown>;
+  reload?(): Promise<unknown>;
+  url?(): string;
   click(target: FlowScriptTarget): Promise<unknown>;
   fill(target: FlowScriptTarget, value: string): Promise<unknown>;
+  type?(target: FlowScriptTarget, value: string, submit?: boolean): Promise<unknown>;
   select(target: FlowScriptTarget, option: string): Promise<unknown>;
   press(key: string): Promise<unknown>;
   hover(target: FlowScriptTarget): Promise<unknown>;
@@ -59,6 +65,10 @@ export interface FlowScriptActions {
   ): Promise<unknown>;
   /** 读元素的文本/值。给了 as 就同时写进 vars（与 read 步骤一致），返回值始终给脚本。 */
   read(target: FlowScriptTarget, as?: string): Promise<string>;
+  readAttr?(target: FlowScriptTarget, name?: string): Promise<string | null>;
+  isVisible?(target: FlowScriptTarget): Promise<boolean>;
+  evaluate?<T = unknown>(expression: string): Promise<T>;
+  screenshot?(target?: FlowScriptTarget): Promise<{ path: string }>;
 }
 
 export interface FlowScriptInput {
@@ -102,6 +112,58 @@ export async function runFlowScript(input: FlowScriptInput): Promise<FlowScriptR
   };
   const actions = input.actions;
 
+  const guarded = {
+    navigate: guard("navigate", actions.navigate),
+    ...(actions.back ? { back: guard("back", actions.back) } : {}),
+    ...(actions.forward ? { forward: guard("forward", actions.forward) } : {}),
+    ...(actions.reload ? { reload: guard("reload", actions.reload) } : {}),
+    ...(actions.url ? { url: actions.url } : {}),
+    click: guard("click", actions.click),
+    fill: guard("fill", actions.fill),
+    ...(actions.type ? { type: guard("type", actions.type) } : {}),
+    select: guard("select", actions.select),
+    press: guard("press", actions.press),
+    hover: guard("hover", actions.hover),
+    scroll: guard("scroll", actions.scroll),
+    check: guard("check", actions.check),
+    setFiles: guard("setFiles", actions.setFiles),
+    drag: guard("drag", actions.drag),
+    wait: guard("wait", actions.wait),
+    read: guard("read", actions.read) as (target: FlowScriptTarget, as?: string) => Promise<string>,
+    ...(actions.readAttr
+      ? {
+          readAttr: guard("readAttr", actions.readAttr) as (
+            target: FlowScriptTarget,
+            name?: string,
+          ) => Promise<string | null>,
+        }
+      : {}),
+    ...(actions.isVisible
+      ? {
+          isVisible: guard("isVisible", actions.isVisible) as (
+            target: FlowScriptTarget,
+          ) => Promise<boolean>,
+        }
+      : {}),
+    ...(actions.evaluate
+      ? {
+          evaluate: guard("evaluate", actions.evaluate) as <T = unknown>(
+            expression: string,
+          ) => Promise<T>,
+        }
+      : {}),
+    ...(actions.screenshot
+      ? {
+          screenshot: guard("screenshot", actions.screenshot) as (
+            target?: FlowScriptTarget,
+          ) => Promise<{ path: string }>,
+        }
+      : {}),
+  };
+
+  const page = createPlaywrightPage(guarded);
+  const expect = createPlaywrightExpect();
+
   const context = vm.createContext({
     // 无能力面的内置：脚本要用它们做计算与判断，但它们碰不到宿主资源。
     // Error 一族在清单之外多给了——`throw new Error(...)` 是编排的基本写法，
@@ -128,18 +190,20 @@ export async function runFlowScript(input: FlowScriptInput): Promise<FlowScriptR
     },
     vars: input.vars,
     params: input.params,
-    navigate: guard("navigate", actions.navigate),
-    click: guard("click", actions.click),
-    fill: guard("fill", actions.fill),
-    select: guard("select", actions.select),
-    press: guard("press", actions.press),
-    hover: guard("hover", actions.hover),
-    scroll: guard("scroll", actions.scroll),
-    check: guard("check", actions.check),
-    setFiles: guard("setFiles", actions.setFiles),
-    drag: guard("drag", actions.drag),
-    wait: guard("wait", actions.wait),
-    read: guard("read", actions.read),
+    page,
+    expect,
+    navigate: guarded.navigate,
+    click: guarded.click,
+    fill: guarded.fill,
+    select: guarded.select,
+    press: guarded.press,
+    hover: guarded.hover,
+    scroll: guarded.scroll,
+    check: guarded.check,
+    setFiles: guarded.setFiles,
+    drag: guarded.drag,
+    wait: guarded.wait,
+    read: guarded.read,
   });
 
   let compiled: vm.Script;

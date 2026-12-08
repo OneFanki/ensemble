@@ -55,9 +55,11 @@ describe("reorder wiring contract", () => {
   it("wires bookmark folders to the store instead of reordering locally", () => {
     // Bookmarks are the one list left with a drag handle, and it reaches the
     // store rather than splicing its own copy.
-    expect(read("src/renderer/src/components/BookmarksPage.vue")).toMatch(
-      /workspace\.moveBookmarkFolder\(/,
-    );
+    const bookmarksPage = [
+      read("src/renderer/src/components/BookmarksPage.vue"),
+      readTreeSources("src/renderer/src/components/bookmarks", [".vue", ".ts"]),
+    ].join("\n");
+    expect(bookmarksPage).toMatch(/workspace\.moveBookmarkFolder\(/);
   });
 
   it("lists sites by name, with no drag handle left behind", () => {

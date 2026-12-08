@@ -16,9 +16,7 @@ import { listSourceFiles, readSource } from "./_helpers";
 const DEFAULT_MAX_LINES = 800;
 
 const LEGACY_CEILINGS: Record<string, number> = {
-  "src/renderer/src/components/SettingsPage.vue": 2_450,
   "src/renderer/src/stores/workspace.ts": 1_250,
-  "src/renderer/src/components/BookmarksPage.vue": 1_250,
   "src/renderer/src/App.vue": 1_080,
   "src/renderer/src/components/AccountRail.vue": 1_055,
   "src/renderer/src/components/NewTabPage.vue": 1_000,

@@ -29,9 +29,14 @@ import { describe, expect, it } from "vitest";
  * only way one closes is the OS window being destroyed — there is no in-page
  * exit to animate.
  */
-const dirs = ["components", "components/ui", "components/browser", "components/identities"].map(
-  (dir) => join(process.cwd(), "src", "renderer", "src", dir),
-);
+const dirs = [
+  "components",
+  "components/ui",
+  "components/browser",
+  "components/identities",
+  "components/settings",
+  "components/bookmarks",
+].map((dir) => join(process.cwd(), "src", "renderer", "src", dir));
 
 function vueFiles(): string[] {
   const found: string[] = [];

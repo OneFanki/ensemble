@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readTreeSources } from "./contracts/_helpers";
@@ -57,7 +57,9 @@ describe("headless runs", () => {
     // `focusPage` is the only path that both raises the window and asks the
     // renderer to switch to the browser page. Skipping the raise must not skip
     // the second half, or a headless run would drive pages the UI never shows.
-    expect(browserSource).toMatch(/if \(this\.options\.headless\) \{\s*this\.options\.onShowPage\?\.\(\);\s*return;/);
+    expect(browserSource).toMatch(
+      /if \((?:this|store)\.options\.headless\) \{\s*(?:this|store)\.options\.onShowPage\?\.\(\);\s*return;/,
+    );
   });
 
   it("docks the DevTools panel instead of opening a desktop window", () => {

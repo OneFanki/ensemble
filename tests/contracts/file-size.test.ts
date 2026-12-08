@@ -16,7 +16,6 @@ import { listSourceFiles, readSource } from "./_helpers";
 const DEFAULT_MAX_LINES = 800;
 
 const LEGACY_CEILINGS: Record<string, number> = {
-  "src/main/embedded/browser.ts": 5_570,
   "src/main/mcp/server.ts": 1_300,
   "src/renderer/src/components/BrowserPage.vue": 4_450,
   "src/core/service.ts": 1_300,

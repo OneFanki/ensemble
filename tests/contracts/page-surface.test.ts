@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readSource, readTreeSources } from "./_helpers";
+import { listSourceFiles, readSource } from "./_helpers";
 
 /**
  * The manager must not move *pages'* pixels.
@@ -21,10 +21,10 @@ import { readSource, readTreeSources } from "./_helpers";
  * This is a wiring rule, so it is checked against the source rather than
  * exercised at runtime: a unit test cannot fabricate an Electron view tree.
  */
-const BROWSER = [
-  readSource("src/main/embedded/browser.ts"),
-  readSource("src/main/embedded/devtools.ts"),
-].join("\n");
+const BROWSER = listSourceFiles("src/main/embedded", [".ts"])
+  .filter((file) => file !== "src/main/embedded/devtools-language.ts")
+  .map((file) => readSource(file))
+  .join("\n");
 const SURFACE = readSource("src/main/embedded/surface.ts");
 
 describe("the manager addresses pages through a carrier-neutral surface", () => {
@@ -63,7 +63,13 @@ describe("the manager addresses pages through a carrier-neutral surface", () => 
   });
 
   it("exposes exactly the operations a page needs", () => {
-    for (const member of ["webContents", "setBounds", "getBounds", "setVisible", "setBackgroundColor"]) {
+    for (const member of [
+      "webContents",
+      "setBounds",
+      "getBounds",
+      "setVisible",
+      "setBackgroundColor",
+    ]) {
       expect(SURFACE).toContain(`${member}`);
     }
   });

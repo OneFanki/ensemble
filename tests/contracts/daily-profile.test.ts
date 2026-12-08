@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
 import {
   EMBEDDED_DAILY_PARTITION,
   embeddedCleanPartition,
   embeddedTabPartition,
 } from "@shared/embedded";
+import { describe, expect, it } from "vitest";
 import { readSource, readTreeSources } from "./_helpers";
 
 const browser = readTreeSources("src/main/embedded", [".ts"]);
@@ -43,19 +43,21 @@ describe("daily profile and clean session contract", () => {
    * app's default session and show a signed-out page's icon.
    */
   it("derives the partition from the tab rather than copying it", () => {
-    expect(browser).toMatch(/private partitionOf\(tab: TabRecord\): string/);
+    expect(browser).toMatch(
+      /(?:private partitionOf|export function partitionOfImpl)\([^)]*tab: TabRecord\): string/,
+    );
     expect(browser).toMatch(/session\s*\.fromPartition\(/);
-    expect(browser).toMatch(/this\.partitionOf\(tab\)/);
+    expect(browser).toMatch(/(?:this|host)\.partitionOf\(tab\)|partitionOfImpl\([^)]*,\s*tab\)/);
   });
 
   it("lets a popup inherit its opener's clean session", () => {
-    expect(browser).toMatch(/this\.cleanInstances\.has\(parent\.instanceId\)/);
+    expect(browser).toMatch(/(?:this|store|host)\.cleanInstances\.has\(parent\.instanceId\)/);
   });
 
   it("forgets the clean marker when the last page of an instance closes", () => {
     // Otherwise the set grows for the lifetime of the process and a later page
     // reusing that instance id would silently land in a throwaway session.
-    expect(browser).toMatch(/this\.cleanInstances\.delete\(tab\.instanceId\)/);
+    expect(browser).toMatch(/(?:this|store|host)\.cleanInstances\.delete\(tab\.instanceId\)/);
   });
 });
 
@@ -108,7 +110,7 @@ describe("AI origin gate contract", () => {
       const start = server.indexOf(`name: "${name}"`);
       expect(start, name).toBeGreaterThanOrEqual(0);
       // Up to the next tool definition: enough to see whether this one declared it.
-      const next = server.indexOf("name: \"", start + 10);
+      const next = server.indexOf('name: "', start + 10);
       const block = server.slice(start, next > 0 ? next : undefined);
       expect(block, `${name} must declare inputTarget`).toContain("inputTarget:");
     }
@@ -135,7 +137,9 @@ describe("AI origin gate contract", () => {
     // Three of the four denials are decisions the user already made; re-asking
     // would nag, and "deny all" would be answered by the same click every time.
     // The one that was never decided is the one worth a window.
-    expect(server).toContain('if (denial !== "daily-origin-unauthorized" || !this.options.approve)');
+    expect(server).toContain(
+      'if (denial !== "daily-origin-unauthorized" || !this.options.approve)',
+    );
   });
 
   it("keeps the daily profile read-only by default", () => {

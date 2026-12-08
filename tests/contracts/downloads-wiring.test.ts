@@ -9,7 +9,7 @@ describe("download wiring contract", () => {
   it("hooks every session the embedded surface configures", () => {
     // Downloads are session state: a partition that is configured but never
     // handed to the manager downloads without appearing anywhere.
-    expect(browser).toMatch(/this\.options\.onSessionReady\?\.\(target\)/);
+    expect(browser).toMatch(/(?:this|store|host)\.options\.onSessionReady\?\.\(target\)/);
     expect(downloads).toMatch(/"will-download"/);
   });
 

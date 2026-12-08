@@ -294,7 +294,14 @@ async function presentNode(payload: {
   await window.ensemble.confirmEmbeddedGuestPresented(payload.requestId, true);
 }
 
-/** Creates the node for a page at the moment main asks for it. */
+/**
+ * Creates the node for a page at the moment main asks for it.
+ *
+ * `payload.url` is deliberately not used as the node's `src`: a node created
+ * with an address starts navigating before `dom-ready`, which is the earliest
+ * point main can register pre-document scripts. See the `about:blank` note in
+ * the body.
+ */
 function mountNode(payload: {
   tabId: string;
   partition: string;
@@ -316,7 +323,13 @@ function mountNode(payload: {
   // request before main ever hears about it, so `target="_blank"` and OAuth
   // popups would silently do nothing.
   if (payload.allowPopups) node.setAttribute("allowpopups", "");
-  node.setAttribute("src", payload.url);
+  /*
+   * `about:blank` 而不是目标地址：节点一旦带地址创建，导航就在 `dom-ready`
+   * 之前发起，而主进程要等到 `dom-ready` 之后的 `registerEmbeddedGuest` 才能
+   * 把「每个新文档都要跑的脚本」（客户端特征补丁）注册进去——首屏因此永远
+   * 晚一步。先挂空白页，注册完成由主进程导航，补丁才赶得上页面自己的脚本。
+   */
+  node.setAttribute("src", "about:blank");
   node.setAttribute(
     "style",
     "position:fixed;border:0;background:#101317;display:none;flex:0 0 auto;z-index:1",

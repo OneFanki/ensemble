@@ -813,7 +813,8 @@ try {
     "the performance tab collects samples and fills the table",
     perf?.open === true &&
       perf.samples >= 1 &&
-      perf.values.length === 8 &&
+      // 指标清单随面板能力增长，只断言「每条都填上了值」，不钉死条数。
+      perf.values.length >= 8 &&
       perf.values.every((entry) => entry.text && entry.text !== "—"),
     { samples: perf?.samples, values: perf?.values },
   );
@@ -825,56 +826,160 @@ try {
    * same way, and the top gridline (where CPU's 100% sits) is a visible line
    * rather than a ghost.
    */
+  /*
+   * 面板现在是左右两列：左列是名字与数值，右列是曲线。断言要分别从两列取，
+   * 再按 metric 名配对——同一行在两列里各是一个元素，靠 data 属性关联。
+   */
   const layout = await client.evaluate(`(() => {
     const rect = (el) => (el ? el.getBoundingClientRect() : null);
-    return [...document.querySelectorAll('[data-perf-metric]')].map((row) => {
+    const rows = new Map();
+    for (const row of document.querySelectorAll('[data-perf-metric]')) {
       const name = rect(row.querySelector('.metric-name'));
       const value = rect(row.querySelector('.metric-value'));
-      const peak = rect(row.querySelector('.metric-peak'));
-      const valueEl = row.querySelector('.metric-value');
-      const line = row.querySelector('.spark-line');
-      const grid = row.querySelector('.spark-grid:not(.dashed)');
-      return {
-        metric: row.getAttribute('data-perf-metric'),
+      const box = rect(row);
+      rows.set(row.getAttribute('data-perf-metric'), {
         gap: name && value ? Math.round(value.left - name.right) : null,
-        valueColor: valueEl ? getComputedStyle(valueEl).color : null,
-        lineStroke: line ? getComputedStyle(line).stroke : null,
-        d: line?.getAttribute('d') ?? null,
-        gridOpacity: grid ? Number(getComputedStyle(grid).opacity) : null,
-        gridDash: grid ? getComputedStyle(grid).strokeDasharray : null,
-        valueBeforePeak: value && peak && peak.width > 0 ? value.left < peak.left : null,
-      };
-    });
+        // 左侧只有一列数字：名字之后紧跟当前值，没有第二列。
+        peakColumns: row.querySelectorAll('.metric-peak').length,
+        // 行容器而不是文字节点：文字在行内垂直居中，与另一列的 SVG 顶边天然
+        // 差半个行高；要比的是「第 n 行」这个盒子。
+        rowTop: box ? Math.round(box.top) : null,
+        rowRight: box ? Math.round(box.right) : null,
+        // 数值的颜色必须与它那条曲线的颜色一致，否则「这个数字属于哪条线」
+        // 又得回到读名字。
+        valueColor: value ? getComputedStyle(row.querySelector('.metric-value')).color : null,
+      });
+    }
+    for (const row of document.querySelectorAll('[data-perf-chart]')) {
+      const metric = row.getAttribute('data-perf-chart');
+      const entry = rows.get(metric);
+      if (!entry) continue;
+      const line = row.querySelector('.spark-line');
+      entry.d = line?.getAttribute('d') ?? null;
+      /*
+       * 行的上下界由行自己的分割线承担：那条线同时是上一行的 0 轴与下一行的
+       * 100% 轴。断言它是一条真实存在的实线——solid、非零宽度——并且两列里
+       * 同一行的框高一致，否则「上一行的 0 就是下一行的 100」不成立。
+       */
+      const style = getComputedStyle(row);
+      entry.ruleWidth = Number.parseFloat(style.borderTopWidth) || 0;
+      entry.ruleStyle = style.borderTopStyle;
+      entry.ruleColor = style.borderTopColor;
+      const box = rect(row);
+      entry.rowHeight = box ? Math.round(box.height) : null;
+      entry.chartTop = box ? Math.round(box.top) : null;
+      entry.chartLeft = box ? Math.round(box.left) : null;
+      entry.strokeColor = line ? getComputedStyle(line).stroke : null;
+    }
+    return [...rows.entries()].map(([metric, info]) => ({ metric, ...info }));
   })()`);
   check(
     "the current value sits immediately after its metric name",
-    layout?.length === 8 &&
-      layout.every((row) => row.gap !== null && row.gap >= 0 && row.gap <= 12) &&
-      layout.every((row) => row.valueBeforePeak !== false),
+    layout?.length >= 8 &&
+      layout.every((row) => row.gap !== null && row.gap >= 0 && row.gap <= 12),
     layout?.map((row) => ({ metric: row.metric, gap: row.gap })),
   );
   check(
-    "every value takes its curve's colour",
-    layout?.length === 8 &&
-      layout.every((row) => row.valueColor && row.valueColor === row.lineStroke),
-    layout?.map((row) => ({
-      metric: row.metric,
-      value: row.valueColor,
-      line: row.lineStroke,
-    })),
+    "the list shows one number per row, not a second peak column",
+    // 峰值由曲线本身和右轴刻度表达；多一列数字会把名字挤窄。
+    layout?.length >= 8 && layout.every((row) => row.peakColumns === 0),
+    layout?.map((row) => ({ metric: row.metric, peakColumns: row.peakColumns })),
+  );
+  check(
+    "each name row lines up with its own curve in the other column",
+    // 两列独立排；行高由同一个 CSS 值定义，所以第 n 行必须同高。
+    layout?.length >= 8 &&
+      layout.every((row) => row.rowTop !== null && row.chartTop !== null) &&
+      layout.every((row) => Math.abs(row.rowTop - row.chartTop) <= 2),
+    layout?.map((row) => ({ metric: row.metric, name: row.rowTop, chart: row.chartTop })),
   );
   check(
     "every series is a polyline, with no stepped segments",
-    layout?.length === 8 &&
+    layout?.length >= 8 &&
       layout.every((row) => typeof row.d === "string" && row.d.length > 0) &&
       layout.every((row) => !/[HV]/.test(row.d)),
     layout?.map((row) => ({ metric: row.metric, d: row.d?.slice(0, 24) })),
   );
+  /*
+   * 线程行也必须留在左列里。
+   *
+   * 线程名来自 Chromium，面板控制不了长度（未映射的内部线程原样显示）。名字若
+   * 按 max-content 排版，长名字会把数值推出左列、压到右侧曲线的刻度上——用户
+   * 看到的是两个数字叠在一起。名字行与线程行走的是两个渲染分支，所以这里单独
+   * 断言线程行：数值的右边界不能越过曲线列的左边界。
+   */
+  const threadLayout = await client.evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const toggle = document.querySelector('[data-perf-threads]');
+    if (!toggle) return { toggle: false, count: 0, rows: [] };
+    toggle.click();
+    for (let i = 0; i < 30; i += 1) {
+      if (document.querySelectorAll('[data-perf-thread]').length > 0) break;
+      await wait(500);
+    }
+    const charts = document.querySelector('.perf-grid-charts');
+    if (!charts) return { toggle: true, charts: false, count: 0, rows: [] };
+    const boundary = charts.getBoundingClientRect().left;
+    const rows = [...document.querySelectorAll('[data-perf-thread]')].map((row) => {
+      const value = row.querySelector('.metric-value');
+      const name = row.querySelector('.metric-name');
+      const valueBox = value?.getBoundingClientRect();
+      return {
+        name: row.getAttribute('data-perf-thread'),
+        label: name?.textContent?.trim() ?? "",
+        title: name?.getAttribute('title') ?? "",
+        value: value?.textContent?.trim() ?? "",
+        overflow: valueBox ? Math.round(valueBox.right - boundary) : null,
+        clipped: name ? name.scrollWidth > name.clientWidth : null,
+      };
+    });
+    return { toggle: true, charts: true, count: rows.length, rows };
+  })()`);
   check(
-    "the top gridline is a visible solid line",
-    layout?.length === 8 &&
-      layout.every((row) => row.gridOpacity >= 0.5 && row.gridDash === "none"),
-    layout?.map((row) => ({ metric: row.metric, opacity: row.gridOpacity, dash: row.gridDash })),
+    "thread rows keep their values inside the name column",
+    threadLayout?.count > 0 &&
+      threadLayout.rows.every((row) => row.overflow !== null && row.overflow <= 0),
+    threadLayout,
+  );
+  check(
+    "a truncated thread name still carries its full text",
+    // 截断是允许的，静默丢失不是：被省略的名字必须能从 title 读回原文。
+    threadLayout?.count > 0 &&
+      threadLayout.rows.every((row) => !row.clipped || row.title === row.name),
+    threadLayout?.rows?.map((row) => ({ label: row.label, clipped: row.clipped, title: row.title })),
+  );
+  // 收起来，后面测采样节奏时不要再跑一份 tracing。
+  await client.evaluate(`document.querySelector('[data-perf-threads]')?.click()`);
+
+  check(
+    "each row is divided by a real rule line",
+    // 行分割线同时是上一行的 0 轴与下一行的 100% 轴：必须是一条 solid 边框，
+    // 而不是靠两条几乎重叠的 SVG 线拼出来的边。宽度按设备像素比换算——
+    // 1px CSS 在 1.5 倍缩放下读回来是 0.667，卡死 `>= 1` 会在这种屏幕上误判。
+    layout?.length >= 8 &&
+      layout.every((row) => row.ruleWidth > 0 && row.ruleStyle === "solid"),
+    layout?.map((row) => ({ metric: row.metric, width: row.ruleWidth, style: row.ruleStyle })),
+  );
+  check(
+    "the two columns give every row the same height",
+    // 分割线是共享的横线，前提是两列对「第 n 行有多高」给出一致答案。
+    // 47 = 1px 上边框 + 46px 内容。
+    layout?.length >= 8 && layout.every((row) => row.rowHeight === 47),
+    layout?.map((row) => ({ metric: row.metric, height: row.rowHeight })),
+  );
+  check(
+    "the rule runs from the name column to the curve column",
+    // 两列之间留 gap 会把线截成两段；左列右缘必须与曲线列左缘重合。
+    layout?.length >= 8 &&
+      layout.every((row) => row.rowRight !== null && row.chartLeft !== null && row.rowRight === row.chartLeft),
+    layout?.map((row) => ({ metric: row.metric, rowRight: row.rowRight, chartLeft: row.chartLeft })),
+  );
+  check(
+    "each value wears its curve's colour",
+    // 数字与曲线同色，「这个数属于哪条线」不用再靠读名字判断。
+    layout?.length >= 8 &&
+      layout.every((row) => row.valueColor && row.strokeColor && row.valueColor === row.strokeColor),
+    layout?.map((row) => ({ metric: row.metric, value: row.valueColor, stroke: row.strokeColor })),
   );
 
   const history = await client.evaluate(

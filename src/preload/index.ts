@@ -280,6 +280,9 @@ const api: EnsembleApi = {
   setEmbeddedSleep: (tabId, policy) => ipcRenderer.invoke(IPC.embeddedSleep, tabId, policy),
   setEmbeddedMuted: (tabId, muted) => ipcRenderer.invoke(IPC.embeddedMuted, tabId, muted),
   readEmbeddedPerf: (tabId) => ipcRenderer.invoke(IPC.embeddedPerf, tabId),
+  setEmbeddedThreadSampling: (tabId, enabled) =>
+    ipcRenderer.invoke(IPC.embeddedThreads, tabId, enabled),
+  readEmbeddedThreads: (tabId) => ipcRenderer.invoke(IPC.embeddedThreadSnapshot, tabId),
   showEmbeddedDevtoolsTab: (tabId, tab) =>
     ipcRenderer.invoke(IPC.embeddedDevtoolsTab, tabId, tab),
   findInEmbeddedTab: (tabId, text, options) =>

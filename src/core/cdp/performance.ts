@@ -63,6 +63,16 @@ export interface RawMetrics {
   LayoutCount?: number;
   RecalcStyleCount?: number;
   TaskDuration?: number;
+  /** CPU seconds spent on the renderer's main thread (cumulative). */
+  ThreadTime?: number;
+  /** CPU seconds spent by the whole renderer process, all threads (cumulative). */
+  ProcessTime?: number;
+  /** JS execution seconds (cumulative). */
+  ScriptDuration?: number;
+  /** Style recalculation seconds (cumulative). */
+  RecalcStyleDuration?: number;
+  /** Layout seconds (cumulative). */
+  LayoutDuration?: number;
 }
 
 /**
@@ -112,18 +122,37 @@ export function deriveSample(
     const delta = count(now) - count(before);
     return delta < 0 ? 0 : delta;
   };
+  /**
+   * 一段耗时占本次 interval 的百分比。
+   *
+   * `ProcessTime` 是整条渲染进程所有线程的累计 CPU 秒数，`ThreadTime` 只算
+   * 主线程；两者之差就是 worker、光栅、合成这些线程的开销。差值可能因计数器
+   * 更新粒度略为负，夹到 0 而不是画出一条向下的曲线。
+   */
+  const percentOf = (seconds: number): number =>
+    interval ? Math.round((seconds / interval) * 1000) / 10 : 0;
+  const otherThreadSeconds = Math.max(
+    0,
+    busySeconds(current.ProcessTime, previous?.ProcessTime) -
+      busySeconds(current.ThreadTime, previous?.ThreadTime),
+  );
 
   return {
     t: Math.max(0, Math.round(Date.now() - startedAt)),
     at: new Date().toISOString(),
-    cpu: interval
-      ? Math.min(
-          100,
-          Math.round(
-            (busySeconds(current.TaskDuration, previous?.TaskDuration) / interval) * 1000,
-          ) / 10,
-        )
-      : 0,
+    cpu: Math.min(100, percentOf(busySeconds(current.TaskDuration, previous?.TaskDuration))),
+    // 主线程之外这条渲染进程的占用。夹到 100 不是为了精确，而是这条曲线与
+    // `cpu` 共用一个百分比轴；超采样（interval 被拉长）时不至于画出格。
+    otherThreads: Math.min(100, percentOf(otherThreadSeconds)),
+    script: Math.min(100, percentOf(busySeconds(current.ScriptDuration, previous?.ScriptDuration))),
+    styleTime: Math.min(
+      100,
+      percentOf(busySeconds(current.RecalcStyleDuration, previous?.RecalcStyleDuration)),
+    ),
+    layoutTime: Math.min(
+      100,
+      percentOf(busySeconds(current.LayoutDuration, previous?.LayoutDuration)),
+    ),
     nodes,
     listeners,
     documents,

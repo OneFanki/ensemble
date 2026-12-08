@@ -1009,6 +1009,20 @@ export const DEVICE_DPR_MAX = 5;
  */
 export const PERF_METRICS = [
   "cpu",
+  /**
+   * 主线程之外这条渲染进程的 CPU 占用（worker、光栅、合成等）。
+   *
+   * 与 `cpu` 一起看才有意义：`cpu` 只覆盖主线程任务。一个页面主线程闲、曲线
+   * 却卡，差额就在这里——最常见的是 worker 在跑重活，或者合成器在为一个
+   * 动画持续重绘。
+   */
+  "otherThreads",
+  /** JS 执行占 interval 的比例。`cpu` 含排版与样式，这条只看脚本。 */
+  "script",
+  /** 样式重算耗时占 interval 的比例；与 `styleRecalcs`（次数）配对看。 */
+  "styleTime",
+  /** 排版耗时占 interval 的比例；与 `layouts`（次数）配对看。 */
+  "layoutTime",
   "heap",
   "nodes",
   "listeners",
@@ -1034,6 +1048,14 @@ export interface PerfSample {
   at: string;
   /** CPU busy percent over the interval; the headline number. */
   cpu: number;
+  /** 主线程之外这条渲染进程的 CPU 占用百分比；见 {@link PERF_METRICS}。 */
+  otherThreads: number;
+  /** JS 执行耗时占 interval 的百分比。 */
+  script: number;
+  /** 样式重算耗时占 interval 的百分比。 */
+  styleTime: number;
+  /** 排版耗时占 interval 的百分比。 */
+  layoutTime: number;
   nodes: number;
   listeners: number;
   documents: number;
@@ -1096,6 +1118,59 @@ export const PERF_WINDOW_MAX_MS = 120_000;
  * Time-based trimming in `pushSample` is still the primary rule.
  */
 export const PERF_HISTORY_MAX = 1_200;
+
+/**
+ * 线程级采样的参数：每次录多久、多久录一次。
+ *
+ * 与上面那个 5Hz 的计数器采样是两套东西。计数器读取几乎无成本，可以高频；
+ * 线程明细走 Tracing，每窗有 15–30ms 的传输开销（实测），所以窗口要短、
+ * 间隔要大。
+ *
+ * 300ms 一次的成本实测：约 400 条事件、20ms 传输，且不改变被测代码的执行
+ * 速度（7ms 基准在中位数上完全一致）。2 秒一轮意味着 15% 的时间在录，
+ * 对「看出 worker 什么时候开始烧」足够细。
+ */
+export const THREAD_TRACE_WINDOW_MS = 300;
+export const THREAD_TRACE_INTERVAL_MS = 2_000;
+
+/** 线程曲线保留多少个窗口；与 2 秒一轮相乘约等于一分钟的历史。 */
+export const THREAD_HISTORY_MAX = 30;
+
+/** 一个线程在一个窗口里的占用，用于画线程曲线。 */
+export interface ThreadSeriesSample {
+  /** 距线程采样开始的毫秒数。 */
+  t: number;
+  /** 这个窗口的占用百分比，0–100。 */
+  percent: number;
+}
+
+/** 面板上的一行线程：名字、分类、当前值，以及它自己的曲线。 */
+export interface ThreadRow {
+  /** Chromium 的线程名，供 AI 与日志检索用。 */
+  name: string;
+  /** 「渲染主线程」「Worker」这类可读名称。 */
+  label: string;
+  /** 所属进程，用于分组。 */
+  process: "renderer" | "gpu" | "browser" | "worker" | "other";
+  /** 最新窗口的占用百分比。 */
+  percent: number;
+  /** 这段历史里的峰值。 */
+  peak: number;
+  history: ThreadSeriesSample[];
+  /** 连续多少个窗口没有活动；0 表示这一窗有活动。 */
+  idleWindows: number;
+  /** 这条线程的忙碌与页面无关（GPU 垂直同步等固定开销）；面板淡化显示。 */
+  housekeeping?: boolean;
+}
+
+/** 一次线程采样的完整快照，跨越 IPC 交给面板。 */
+export interface ThreadSnapshot {
+  rows: ThreadRow[];
+  /** 每个窗口的录制时长，画曲线时作为分母。 */
+  windowMs: number;
+  /** 已录制多少个窗口；0 表示还没有数据。 */
+  windows: number;
+}
 
 /** Rounds a requested sampling interval into the supported range. */
 export function normalizePerfSampleInterval(value: unknown): number {
@@ -1184,7 +1259,15 @@ export interface PerfMetricSummary {
 }
 
 /** Metrics whose value is a rate, and so are meaningless without a predecessor. */
-const RATE_METRICS = new Set<PerfMetric>(["cpu", "layouts", "styleRecalcs"]);
+const RATE_METRICS = new Set<PerfMetric>([
+  "cpu",
+  "otherThreads",
+  "script",
+  "styleTime",
+  "layoutTime",
+  "layouts",
+  "styleRecalcs",
+]);
 
 /**
  * Summarises one metric across the samples it is given.
@@ -1434,10 +1517,23 @@ export function perfSparkPath(
  * `1.8M` invites the reader to check the arithmetic instead of reading the
  * chart. `1.8M` and `2M` are both fine; `2.38M` is a number nobody chose.
  */
+/** Metrics measured in percent, which share an axis ceiling and a label unit. */
+export const PERCENT_METRICS: ReadonlySet<PerfMetric> = new Set([
+  "cpu",
+  "otherThreads",
+  "script",
+  "styleTime",
+  "layoutTime",
+]);
+
+function isPercentMetric(metric: PerfMetric): boolean {
+  return PERCENT_METRICS.has(metric);
+}
+
 export function perfAxisLabel(metric: PerfMetric, value: number): string {
   // Zero keeps the metric's own unit: a CPU scale reading "100% / 50% / 0" has
   // one label that belongs to a different axis.
-  if (!Number.isFinite(value) || value <= 0) return metric === "cpu" ? "0%" : "0";
+  if (!Number.isFinite(value) || value <= 0) return isPercentMetric(metric) ? "0%" : "0";
   /** Two significant digits, which is as much as 36px can show. */
   const compact = (number: number): string => {
     if (number >= 10) return String(Math.round(number));
@@ -1445,9 +1541,12 @@ export function perfAxisLabel(metric: PerfMetric, value: number): string {
     return String(Math.round(number * 100) / 100);
   };
   switch (metric) {
-    case "cpu": {
-      // Percentages are read to a tenth: the difference between 12.4% and 12%
-      // is the difference between "idle" and "working a little".
+    // 百分比指标共用同一种刻度：一位小数足够区分「闲着」和「干了一点点」。
+    case "cpu":
+    case "otherThreads":
+    case "script":
+    case "styleTime":
+    case "layoutTime": {
       const rounded = Math.round(value * 10) / 10;
       return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`;
     }
@@ -1991,12 +2090,26 @@ function parseHttpUrl(value: string): string | undefined {
   }
 }
 
-/** Strips the Electron token so sites do not classify the client as unusual. */
-export function desktopUserAgent(raw: string): string {
-  return raw
+/**
+ * Strips the Electron token so sites do not classify the client as unusual.
+ *
+ * Also rewrites the Chrome version to the `major.0.0.0` form a real browser
+ * sends. Electron hands out the full version (`156.0.8078.75`) and the full
+ * number belongs in Client Hints, not in the UA string — a UA carrying it is
+ * itself an anomaly signal.
+ *
+ * This is only the request-side half; the missing `window.chrome` members are
+ * restored by `clientIdentityScript` (see `@core/cdp/client-identity`), which
+ * has to run before the page's own scripts.
+ */
+export function desktopUserAgent(raw: string, chromeVersion?: string): string {
+  const stripped = raw
     .replace(/\sElectron\/[\d.]+/i, "")
     .replace(/\s+Ensemble\/[\d.]+/i, "")
     .trim();
+  const major = (chromeVersion ?? "").split(".")[0] ?? "";
+  if (!/^\d+$/.test(major)) return stripped;
+  return stripped.replace(/Chrome\/[\d.]+/i, `Chrome/${major}.0.0.0`);
 }
 
 export { FREE_LAYOUT_ID };

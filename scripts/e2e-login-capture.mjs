@@ -489,36 +489,57 @@ try {
   await submitLogin("dialog@example.test", "secret-dialog");
   await wait(600);
 
+  /*
+   * 保存不再弹表单。
+   *
+   * 这条以前测的是「提示条在弹窗打开时让位」——那时候点「保存」会开一张预填好
+   * 的账号表单，提示条是一层固定挂在 body 上的元素，modal 把 body 设成
+   * pointer-events: none 之后它看得见却点不动，看起来像卡住。
+   *
+   * 现在保存直接建账号、不弹表单，那个交互根本不会发生，所以这里改成断言它
+   * 不再发生：点完保存，既没有 modal 开着，也不该还有待保存的捕获。提示条本身
+   * 遇到 modal 的行为仍由工具栏等处验证——那是它自己的契约，不应该靠登录保存
+   * 这条路径来测。
+   */
+  await client.evaluate(`(async () => {
+    for (const item of await window.ensemble.pendingLogins()) {
+      await window.ensemble.dismissLoginCapture(item.token);
+    }
+    return true;
+  })()`);
+  /*
+   * 用一个没存过的账号：同一个账号再登录一次不会再产生捕获（主进程按
+   * hasSavedLogin 短路，那是对的），拿它来测这条就永远没有提示条可点。
+   */
+  await submitLogin("fresh@example.test", "secret-dialog");
+  await wait(600);
+
   const withDialog = await client.evaluate(`(async () => {
-    const before = (await window.ensemble.pendingLogins()).length;
-    // Open the account form the same way the prompt does.
     const prompt = document.querySelector('[data-capture-save]');
-    prompt?.click();
-    await new Promise((r) => setTimeout(r, 400));
-    const dialogOpen = Boolean(document.querySelector('.content .body'));
-    const insideDialog = {
-      // The bar lives outside the dialog portal, at the end of <body>.
-      barPresent: Boolean(document.querySelector('[data-capture-hide]')),
-      bodyLocked: getComputedStyle(document.body).pointerEvents === 'none',
-    };
-    // Dismiss the dialog and confirm the prompt is back, unchanged.
-    document.querySelector('.content .close')?.click();
-    await new Promise((r) => setTimeout(r, 400));
+    if (!prompt) return { error: 'no prompt' };
+    prompt.click();
+    await new Promise((r) => setTimeout(r, 800));
+    const snapshot = await window.ensemble.getWorkspace();
+    /*
+     * 只在有 modal 打开时用这个选择器：提示条自己也带 role=dialog 属性（它确实
+     * 是一个跳出来的浮层），所以按 role 选会把「提示条还在」误报成「有表单
+     * 开着」——这条断言前几版就是这么误判的。".content .body" 是 Modal 独有
+     * 的结构。
+     */
     return {
-      hadPrompt: Boolean(prompt),
-      dialogOpen,
-      ...insideDialog,
-      backAfterClose: Boolean(document.querySelector('[data-capture-hide]')),
-      pending: { before, after: (await window.ensemble.pendingLogins()).length },
+      promptFound: true,
+      dialogOpen: Boolean(document.querySelector('.content .body')),
+      barGone: !document.querySelector('[data-capture-hide]'),
+      saved: snapshot.identities.some((item) => item.username === 'fresh@example.test'),
+      pending: (await window.ensemble.pendingLogins()).length,
     };
   })()`);
   check(
-    "the prompt steps aside while the account form is open and returns after",
-    withDialog?.hadPrompt === true &&
-      withDialog?.dialogOpen === true &&
-      withDialog?.barPresent === false &&
-      withDialog?.backAfterClose === true &&
-      withDialog?.pending?.before === withDialog?.pending?.after,
+    "saving from the prompt stores the account without opening a form",
+    withDialog?.promptFound === true &&
+      withDialog?.dialogOpen === false &&
+      withDialog?.saved === true &&
+      withDialog?.pending === 0,
     withDialog,
   );
 
@@ -555,7 +576,15 @@ try {
   // Signing in as an account the vault already stores must not offer to save a
   // duplicate: that is the normal "open the tab and log in" path, not a capture.
   const knownCapturesBefore = await client.evaluate(`(window.__captures ?? []).length`);
+  /*
+   * 用相对计数，不写死「现在应该有 N 个账号」。
+   *
+   * 前面几个用例各自会留下账号，写死数字等于让这条断言依赖它们做了多少事；
+   * 一旦上游某步改了行为（比如「保存」从弹表单变成直接建账号），这里就会以
+   * 「a saved account exists」失败，看上去像是保存功能坏了。
+   */
   const known = await client.evaluate(`(async () => {
+    const before = (await window.ensemble.getWorkspace()).identities.length;
     await window.ensemble.saveIdentity({
       siteId: ${JSON.stringify(siteId)},
       name: '已保存账号',
@@ -566,9 +595,18 @@ try {
       password: 'known-secret',
       startPath: '/',
     });
-    return (await window.ensemble.getWorkspace()).identities.length;
+    const after = await window.ensemble.getWorkspace();
+    return {
+      before,
+      after: after.identities.length,
+      saved: after.identities.some((item) => item.username === 'known@example.test'),
+    };
   })()`);
-  check("a saved account exists before the second login", known === 2, { identities: known });
+  check(
+    "a saved account exists before the second login",
+    known?.after === known?.before + 1 && known?.saved === true,
+    known,
+  );
 
   const knownSubmitted = await submitLogin("known@example.test", "known-secret");
   check("the second sign-in reached the page", knownSubmitted === true);
@@ -646,6 +684,10 @@ try {
   /*
    * An older entry is still saveable — the whole reason the list exists. Saving
    * from the row must use *that* capture's token, not the head's.
+   *
+   * 保存现在直接建账号，所以这里断言的是「第二行那个账号真的进了工作区」，
+   * 而不是「表单里填的是它」。前者才是这条用例的目的（用对了 token），后者
+   * 只是当时观察它的手段。
    */
   const olderSaved = await client.evaluate(`(async () => {
     // Second row: the first one is the newest, which the bar already offers.
@@ -653,23 +695,27 @@ try {
     const row = rows[1];
     if (!row) return { error: 'no second row' };
     row.click();
-    await new Promise((r) => setTimeout(r, 400));
-    // The form has no test hooks; the username field is the only mono input in
-    // it whose value comes straight from the capture.
-    const values = [...document.querySelectorAll('input[type="text"], input:not([type])')]
-      .map((el) => el.value)
-      .filter(Boolean);
+    await new Promise((r) => setTimeout(r, 800));
+    const snapshot = await window.ensemble.getWorkspace();
+    const saved = snapshot.identities.find((item) => item.username === 'second@example.test');
     return {
-      fieldValues: values,
-      prefilled: values.includes('second@example.test'),
+      // 用 ".content .body" 而不是按 role 选：提示条本身也带那个 role。
+      dialogOpen: Boolean(document.querySelector('.content .body')),
+      savedSecond: Boolean(saved),
+      savedName: saved?.name ?? null,
+      // 第一行那个应该还没被存：用错 token 会把它建出来。
+      headSaved: snapshot.identities.some((item) => item.username === 'third@example.test'),
     };
   })()`);
   check(
-    "saving an older entry opens the form for that account",
-    olderSaved?.prefilled === true,
+    "saving an older entry saves that account",
+    olderSaved?.savedSecond === true &&
+      olderSaved?.savedName === "second@example.test" &&
+      // 用了第一行的 token 就会把 third 也建出来。
+      olderSaved?.headSaved === false,
     olderSaved,
   );
-  // Close it: an open form covers the prompt, and the steps below need the bar.
+  // 保存已经即时完成；这里只是确保没有浮层挡着后面的步骤。
   await client.evaluate(`(async () => {
     document.querySelector('.content .close')?.click();
     await new Promise((r) => setTimeout(r, 400));
@@ -1046,17 +1092,32 @@ try {
         button.click();
         await new Promise((r) => setTimeout(r, 1_200));
         const snapshot = await window.ensemble.getWorkspace();
-        const dialog = document.querySelector('.modal, [role="dialog"]');
+        const dialog = document.querySelector('.content .body');
+        const site = snapshot.sites.find((item) => item.baseUrl.includes(${strangerPort}));
+        const saved = site
+          ? snapshot.identities.find((item) => item.siteId === site.id)
+          : undefined;
         return {
           dialogOpen: Boolean(dialog),
           sites: snapshot.sites.length,
-          siteCreated: snapshot.sites.some((site) => site.baseUrl.includes(${strangerPort})),
+          siteCreated: Boolean(site),
+          accountCreated: Boolean(saved),
+          savedUsername: saved?.username ?? null,
           errorText: dialog?.querySelector('.error, .form-error')?.textContent?.trim() ?? '',
         };
       })()`);
+      /*
+       * 点一下「保存」就该拿到站点和账号，中间不再有空表单。
+       *
+       * 这条以前断言的是「弹出账号表单」——那正是让人不舒服的地方：表单里每个
+       * 字段都已经由捕获填好了，用户要做的只是再点一次保存。站点本来就是自动建
+       * 的，账号没有理由不是。
+       */
       check(
-        "saving a login on an unknown origin creates the site and opens the account form",
-        opened?.dialogOpen === true && opened?.siteCreated === true,
+        "saving a login on an unknown origin creates the site and the account outright",
+        opened?.dialogOpen === false &&
+          opened?.siteCreated === true &&
+          opened?.accountCreated === true,
         opened,
       );
     } finally {

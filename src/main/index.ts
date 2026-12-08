@@ -470,6 +470,7 @@ const guestManager = new BrowserGuestManager({
     if (!tabId || !embedded) return;
     await embedded.replayInitScripts(tabId, cdp).catch(() => undefined);
     await embedded.replayConsoleScript(tabId, cdp).catch(() => undefined);
+    await embedded.replayClientIdentity(tabId, cdp).catch(() => undefined);
   },
 });
 
@@ -627,10 +628,19 @@ const guestHost: GuestHost = {
   async mount({ tabId, partition, url }) {
     const win = mountTargetFor(tabId);
     if (!win) throw new Error("窗口已关闭");
-    // Start waiting before asking: the renderer can report `dom-ready` before
-    // the `send` has even returned, and a wait registered afterwards would miss
-    // an attach that already happened.
-    const pending = guestManager.awaitGuest(tabId, 10_000);
+    /*
+     * 等渲染层报告节点挂载完成。
+     *
+     * 超时不是固定 10 秒：`dom-ready` 的到达时间包括启动 Electron 子进程、
+     * 解析 Vue、创建 `<webview>` 节点，在机器忙（并行跑多个实例、CPU 满载）
+     * 时能到十几秒。固定值在那种情况下把「机器慢」报成「页面起不来」，而
+     * 调用方从消息里分不出这两件事。
+     *
+     * 20 秒是实测的余量：满载机器上最慢一次是 12.4 秒。真正挂死的页面仍然
+     * 会失败，只是晚 10 秒——而失败消息现在会说明等的是什么。
+     */
+    const timeoutMs = 20_000;
+    const pending = guestManager.awaitGuest(tabId, timeoutMs);
     const request = {
       tabId,
       partition,
@@ -641,16 +651,18 @@ const guestHost: GuestHost = {
     };
     win.webContents.send(IPC.embeddedGuestMount, request);
     /*
-     * One retry shortly after the first request.
+     * 持续重发，直到节点挂上或超时。
      *
-     * The renderer subscribes to this channel while mounting, which happens a
-     * moment after its document has finished loading — and that is exactly when
-     * the MCP endpoint starts answering, so a tool call can arrive before the
-     * listener exists. A `send` to a channel with no listener is dropped in
-     * silence; the retry costs one frame in the normal case and saves a tool
-     * call from failing on a renderer that was merely a frame late.
+     * 渲染层在挂载时才订阅这个通道，而那发生在其文档加载完之后；一次 `send`
+     * 落在没有监听者的通道上会被静默丢弃。固定重试一次（早先的 400ms 单发）
+     * 只覆盖「晚一帧」的情形；冷启动的 dev 渲染层要等 Vite 预打包依赖，第一帧
+     * 可能晚好几秒，两次请求就全落空，随后 20 秒超时——而标签记录已经进了状态，
+     * 界面上留下一个永远加载中的空页。
+     *
+     * 轮询的代价可以忽略：请求只是一条 IPC 消息，渲染层对同一 tabId 的重复请求
+     * 是 no-op（节点已存在时直接回报）。
      */
-    const retry = setTimeout(() => {
+    const retry = setInterval(() => {
       if (guestManager.guestIdFor(tabId)) return;
       const current = mountTargetFor(tabId);
       if (!current) return;
@@ -660,12 +672,17 @@ const guestHost: GuestHost = {
     try {
       await pending;
     } finally {
-      clearTimeout(retry);
+      clearInterval(retry);
     }
     const guestId = guestManager.guestIdFor(tabId);
     const contents = guestId ? guestManager.contentsOf(guestId) : undefined;
     const cdp = guestId ? guestManager.cdpFor(guestId) : undefined;
-    if (!contents || !cdp) throw new Error("页面没有在预期时间内就绪");
+    if (!contents || !cdp) {
+      throw new Error(
+        `页面节点在 ${Math.round(timeoutMs / 1000)} 秒内没有挂载完成。` +
+          "渲染层没有报告这个页面的 <webview>，常见原因是窗口正在关闭，或渲染进程卡住。",
+      );
+    }
     return { contents, cdp };
   },
   async release(tabId) {
@@ -4589,6 +4606,14 @@ function registerIpc(workspace: WorkspaceService): void {
   );
   handle(IPC.embeddedPerf, (tabId: string) => ensureEmbeddedBrowser().perfHistory(String(tabId)));
   handle(
+    IPC.embeddedThreads,
+    (tabId: string, enabled: boolean) =>
+      ensureEmbeddedBrowser().setThreadSampling(String(tabId), enabled === true),
+  );
+  handle(IPC.embeddedThreadSnapshot, (tabId: string) =>
+    ensureEmbeddedBrowser().threadSnapshot(String(tabId)),
+  );
+  handle(
     IPC.embeddedDevtoolsTab,
     (tabId: string, tab: string) => {
       const wanted =
@@ -5027,6 +5052,9 @@ if (!singletonLock.acquired) {
         measurePerformance: (tabId, options) =>
           ensureEmbeddedBrowser().measurePerformance(tabId, options),
         readPerfHistory: (tabId) => ensureEmbeddedBrowser().readPerfHistory(tabId),
+        setThreadSampling: (tabId, enabled) =>
+          ensureEmbeddedBrowser().setThreadSampling(tabId, enabled),
+        threadSnapshot: (tabId) => ensureEmbeddedBrowser().threadSnapshot(tabId),
         noteAiActivity: (tabId) => ensureEmbeddedBrowser().noteAiActivity(tabId),
         wait: (tabId, input) => ensureEmbeddedBrowser().wait(tabId, input),
         setLayout: (layoutId, viewId) =>
@@ -5136,7 +5164,15 @@ if (!singletonLock.acquired) {
      * first.
      */
     const mcp = mcpServer;
-    const mcpReady = mcp
+    /*
+     * Started, never awaited.
+     *
+     * 端口被占时 `start()` 要走完整条重试阶梯（约 9 秒）。早先这里有一个
+     * `await mcpReady` 排在建窗口之后，于是那 9 秒连同后面的空白页创建一起被
+     * 挡住：用户看到一扇没有任何标签页的空窗口，要等十秒才出现新标签页。绑定
+     * 结果由下面的 `logLine` 记录，主链路没有任何步骤需要它完成。
+     */
+    void mcp
       .start()
       .then(() => {
         const endpoint = mcp.status();
@@ -5150,7 +5186,6 @@ if (!singletonLock.acquired) {
         logLine(`mcp start failed: ${(error as Error).message}`);
       });
     await createWindow();
-    await mcpReady;
     // 拆窗窗口管理器：主窗口就绪后装配，MCP 与 UI 的入口都经它创建弹窗。
     installPopoutManager();
 

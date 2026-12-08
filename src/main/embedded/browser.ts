@@ -47,6 +47,7 @@ import {
   type PageLogLevel,
   type PageNetworkEntry,
 } from "@core/cdp/page-log";
+import { clientIdentityScript } from "@core/cdp/client-identity";
 import {
   bodyMarksSignedOut,
   buildAuthCheckExpression,
@@ -63,6 +64,13 @@ import {
 } from "@core/cdp/performance";
 import { shouldSleepPage, sleepExemptReason } from "@core/cdp/sleep";
 import type { SleepCandidate } from "@core/cdp/sleep";
+import {
+  aggregateThreads,
+  mergeThreadWindows,
+  threadLabel,
+  type ThreadOccupancy,
+  type TraceEvent,
+} from "@core/cdp/tracing";
 import type { MissingCredentialReason } from "@core/credentials/vault";
 import { t } from "@core/i18n/translate";
 import { primeDevToolsFrontendLanguage } from "./devtools-language";
@@ -97,6 +105,11 @@ import {
   normalizeEmbeddedUrl,
   PERF_SAMPLE_INTERVAL_DEFAULT_MS,
   PERF_WINDOW_DEFAULT_MS,
+  THREAD_HISTORY_MAX,
+  THREAD_TRACE_INTERVAL_MS,
+  THREAD_TRACE_WINDOW_MS,
+  type ThreadRow,
+  type ThreadSnapshot,
   normalizePerfSampleInterval,
   normalizePerfWindow,
   planTabClick,
@@ -459,6 +472,28 @@ interface TabRecord {
   /** Guards a stale sampling closure from writing after a restart. */
   perfGeneration?: number;
   /**
+   * 线程级采样：周期录一小段 Tracing，聚合出各线程的占用。
+   *
+   * 与 `perf` 分开是刻意的，两者成本差两个量级：`perf` 每 200ms 读一次
+   * 计数器，几乎免费；线程明细每窗要录 300ms 并传回几百条事件。所以它
+   * 只在面板展开线程分组时才启动，且默认关闭。
+   */
+  threads?: {
+    rows: ThreadRow[];
+    /** 上一窗的占用，供 `mergeThreadWindows` 保持行序。 */
+    previous: ThreadOccupancy[];
+    startedAt: number;
+    timer?: ReturnType<typeof setTimeout>;
+    /** 已录制的窗口数，面板用来判断「有没有数据」。 */
+    windows: number;
+    /** 一次录制还没结束时不叠加下一轮。 */
+    recording: boolean;
+    /** 让停止请求能打断正在等待中的录制。 */
+    stopped: boolean;
+  };
+  /** 线程采样器的重启代数，防止旧闭包写进新会话。 */
+  threadGeneration?: number;
+  /**
    * Scripts that run before any document loads, keyed by CDP's own id.
    *
    * Kept on the record rather than only in the CDP session for two reasons: the
@@ -482,6 +517,25 @@ interface TabRecord {
    * a session opens. See {@link ensureConsoleScript}.
    */
   consoleScriptId?: string;
+  /**
+   * The session-level id of the client-identity patch (see
+   * `core/cdp/client-identity.ts`).
+   *
+   * Housekeeping like `consoleScriptId` — not caller-visible, not removable.
+   * Losing it to an idle detach would be worse than losing the console wrapper:
+   * the next document would come back with an empty `window.chrome` and be
+   * classified as a non-browser again, so it is re-registered whenever a session
+   * opens and again before every navigation.
+   */
+  clientIdentityScriptId?: string;
+  /**
+   * 是否已经有一个文档消费掉了补丁。
+   *
+   * 区分「首屏」与「后续导航」：首屏的注册由会话打开钩子完成（那时对话框拦截
+   * 等初始化要跑，注册顺手就做了），后续导航则必须在 `did-start-loading` 里
+   * 重新注册——之前那份已经随文档或会话消失。
+   */
+  clientIdentityApplied?: boolean;
   /**
    * Environment overrides this page currently wears: timezone, media type,
    * offline and geolocation.
@@ -2587,12 +2641,34 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
      * omits it is answered with the AI's own latest page (`defaultTabId`),
      * never with the person's.
      */
+    const previousActiveTabId = this.activeTabId;
+    const previousInstanceActive = this.instanceActive.get(instanceId);
     if (input.origin !== "ai") {
       this.activeTabId = id;
     }
     this.setActivePage(tab);
     this.emitState();
-    const carrier = await this.openCarrier({ tabId: id, partition, url: target });
+    /*
+     * 挂载失败必须把标签记录撤掉。
+     *
+     * 记录是在挂载前发布的（上面那段注释解释了为什么），但发布不等于成功：
+     * 渲染层没能在时限内挂上节点时 `openCarrier` 会拒绝，而早先的代码直接把
+     * 异常抛给调用方，记录留在 `tabs` 里、`loading` 永远是 true。界面于是显示
+     * 一个永远转圈的空页，`ensureStarterTab` 的「已经有页面就不再建」也会被这
+     * 条幽灵记录挡住——表现就是「启动后什么都没有」。
+     */
+    let carrier: { view: PageSurface; cdp: CdpExecutor };
+    try {
+      carrier = await this.openCarrier({ tabId: id, partition, url: target });
+    } catch (error) {
+      const index = this.tabs.findIndex((item) => item.id === id);
+      if (index >= 0) this.tabs.splice(index, 1);
+      this.instanceActive.delete(instanceId);
+      if (previousInstanceActive) this.instanceActive.set(instanceId, previousInstanceActive);
+      this.activeTabId = previousActiveTabId;
+      this.emitState();
+      throw error;
+    }
     tab.view = carrier.view;
     tab.cdp = carrier.cdp;
     // Before the first document can make noise: a tab created muted has to be
@@ -2649,9 +2725,21 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
      */
     this.emitState();
 
+    /*
+     * 首个文档的补丁必须在导航之前注册。
+     *
+     * 节点以 `about:blank` 创建，此刻还没有真正加载任何站点，会话也已由
+     * `openCarrier` 内的 `onSessionOpen` 打开——这是唯一能赶在目标页脚本
+     * 之前完成注册的时刻。晚于这里，站点首屏就已经做完判定了。
+     */
+    await this.ensureClientIdentity(tab);
+
     await tab.view.webContents.loadURL(target).catch(() => {
       // A failed load still leaves a usable tab; the error page is visible.
     });
+    // 同 `navigate`：就绪与采集器安装是两条异步线，调用方回来的第一件事
+    // 可能就是发起请求，这里必须确认包装已经生效。
+    await this.installPageActivity(tab);
     this.syncTab(tab);
     this.applyLayout();
     this.emitState();
@@ -2712,7 +2800,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     const target = session.fromPartition(partition);
     // No preload is ever registered on these partitions: they run untrusted
     // remote pages, so the only bridge is the main process.
-    const userAgent = desktopUserAgent(target.getUserAgent());
+    const userAgent = desktopUserAgent(target.getUserAgent(), process.versions.chrome);
     if (userAgent && !userAgent.includes("Electron/")) target.setUserAgent(userAgent);
     // Chromium keeps proxy rules per session, so every identity partition needs
     // them applied — the default session's rules do not reach these.
@@ -2793,6 +2881,7 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     // came back without it, and the current document's collector embeds the
     // same script anyway (the marker keeps it single).
     await this.ensureConsoleScript(tab);
+    await this.ensureClientIdentity(tab);
     try {
       await tab.cdp.evaluate(PAGE_ACTIVITY_SCRIPT);
     } catch {
@@ -2859,6 +2948,74 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       if (response?.identifier) tab.consoleScriptId = response.identifier;
     } catch {
       // The replay is best effort; ensureConsoleScript retries on activity.
+    }
+  }
+
+  /**
+   * 在每个新文档的最前面补上被 Electron 裁掉的 `window.chrome` 成员。
+   *
+   * 这段必须在页面自己的脚本之前跑：站点在首屏就检查 `window.chrome` 是否
+   * 像浏览器，晚一步只能看到一个已经做出判定的页面。
+   * `addScriptToEvaluateOnNewDocument` 是目前唯一能做到这一点的通道。
+   *
+   * 与 console 包装同样不钉住会话：丢失的代价是「页面又变成一个 window.chrome
+   * 为空的 Electron」，而 `syncSessionHold` 的谓词里有登录捕获在钉，重放会随
+   * 每次会话打开发生；导航开始时还会再补一次（{@link refreshClientIdentity}），
+   * 覆盖「会话已闲置释放、用户过一会儿才点链接」这条路径。
+   */
+  private async ensureClientIdentity(tab: TabRecord): Promise<void> {
+    if (tab.clientIdentityScriptId || tab.view.webContents.isDestroyed()) return;
+    try {
+      const response = await tab.cdp.send<{ identifier: string }>(
+        "Page.addScriptToEvaluateOnNewDocument",
+        { source: clientIdentityScript() },
+      );
+      if (response?.identifier) tab.clientIdentityScriptId = response.identifier;
+    } catch {
+      // A session that is not open yet cannot take the registration; the next
+      // navigation or activity retries.
+    }
+  }
+
+  /**
+   * Registers the patch for the document that is about to be created.
+   *
+   * `ensureClientIdentity` alone leaves a hole: the registration lives in the
+   * CDP session, and the session is released after 1.5s idle. A person who reads
+   * a page for ten seconds and then follows a link navigates into a document
+   * that never got the patch — the exact case of a human logging in by hand.
+   *
+   * Called from `did-start-loading`, which fires for both a scripted navigation
+   * and a person clicking a link, and from `navigate` before it issues the load.
+   * `did-start-navigation` is too late: Chromium has already begun building the
+   * new document when that event is emitted (measured — a registration made
+   * there misses the document it was meant for).
+   *
+   * The id is cleared first because a released session takes its registration
+   * with it. Keeping the old id would read as "already registered" and skip the
+   * one call that matters.
+   */
+  private async refreshClientIdentity(tab: TabRecord): Promise<void> {
+    if (tab.view.webContents.isDestroyed()) return;
+    tab.clientIdentityScriptId = undefined;
+    await this.ensureClientIdentity(tab);
+  }
+
+  /** 会话重新打开后重放补丁；旧 id 属于已释放的那次会话。 */
+  async replayClientIdentity(tabId: string, cdp: CdpExecutor): Promise<void> {
+    const tab = this.findTab(tabId);
+    // 不检查 tab.view：首个文档的会话是在 openCarrier 返回之前打开的，那时
+    // 视图还没挂到 tab 上，检查它会让首屏永远拿不到补丁。
+    if (!tab) return;
+    tab.clientIdentityScriptId = undefined;
+    try {
+      const response = await cdp.send<{ identifier: string }>(
+        "Page.addScriptToEvaluateOnNewDocument",
+        { source: clientIdentityScript() },
+      );
+      if (response?.identifier) tab.clientIdentityScriptId = response.identifier;
+    } catch {
+      // Best effort; ensureClientIdentity retries on the next load.
     }
   }
 
@@ -3097,6 +3254,18 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     });
     contents.on("did-start-loading", () => {
       tab.loading = true;
+      /*
+       * 一个新文档开始：如果上一个文档已经消费掉了补丁，这里必须重新注册。
+       *
+       * 首个文档不动这一处：那时 `replayClientIdentity` 已经赶在导航前注册好，
+       * 此刻清掉 id 再补反而晚一步（实测首屏会丢）。上一个文档落地过
+       * （`clientIdentityApplied`）之后，之前那份注册要么已经用掉，要么随
+       * 会话释放消失，两种情况都得重新来过。
+       */
+      if (tab.clientIdentityApplied) {
+        tab.clientIdentityScriptId = undefined;
+        void this.ensureClientIdentity(tab);
+      }
       update();
     });
     contents.on("did-stop-loading", () => {
@@ -3192,6 +3361,8 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       // Started at load, not only at first read: a caller asking "why did the
       // page break" wants the errors that happened before it thought to look.
       void this.installPageActivity(tab);
+      // 这个文档已经消费掉了补丁；下一次加载必须重新注册。
+      tab.clientIdentityApplied = true;
       /*
        * Re-apply a device after every navigation.
        *
@@ -3449,6 +3620,15 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
     // A frozen page must take the navigation; loadURL alone can leave the
     // old document parked in the lifecycle cache.
     this.wakeTab(tabId);
+    /*
+     * 导航之前补注册客户端特征。
+     *
+     * 必须在这里，不能只靠 `did-start-navigation`：那个事件发出时 Chromium
+     * 已经开始建新文档，注册赶不上同一次导航（实测：首个文档有补丁，第二次
+     * 导航后的文档没有）。`navigate` 是唯一一个「已知马上要换文档」的时刻，
+     * 所以在这里同步注册，保证下一个文档一定带上。
+     */
+    await this.refreshClientIdentity(tab);
     // will-prevent-unload 不带去向，主进程发起的导航只有这里知道目标。
     tab.pendingUnloadNav = target;
     // 拦截记录一出现就返回，不等加载超时：拦截本身几毫秒内就已成事实。
@@ -3464,6 +3644,16 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
       if (this.options.guests) {
         await Promise.race([this.whenReady(tab, target, before), tab.unloadWait.promise]);
       }
+      /*
+       * 等采集器在这份文档上装好再返回。
+       *
+       * `readyState === "complete"` 与 `installPageActivity` 是两条独立的异步
+       * 任务，前者先成立不代表后者已完成。调用方在导航返回后立刻 `fetch`，
+       * 若采集器尚未包装 `window.fetch`，这次请求不会被记录——表现为
+       * 「接口明明回来了，`read_browser_requests` 却是空的」，而且只在机器
+       * 忙、时序挤在一起时复现。这里补一次等待，把这个窗口关掉。
+       */
+      await this.installPageActivity(tab);
     } finally {
       if (tab.unloadWait?.promise === unloadPromise) delete tab.unloadWait;
       // 拦截记录已经在 blockedTarget 里抄走了地址；记录没产生就说明这次导航
@@ -8498,6 +8688,149 @@ export class EmbeddedBrowser {  private host: BrowserWindow | null = null;
   /** The samples taken so far, for the panel to draw. */
   perfHistory(tabId: string): PerfSample[] {
     return this.findTab(tabId)?.perf?.history ?? [];
+  }
+
+  /**
+   * 启动线程级采样：周期录一小段 Tracing，聚合出每条线程的占用。
+   *
+   * 与 {@link startPerfSampling} 并存但独立：那个读计数器，开销可忽略、可
+   * 高频；这个要真的录 trace，每窗 15–30ms 传输（实测）。所以它默认不跑，
+   * 由面板的线程分组展开时调用。
+   *
+   * 录制期间会话必须钉住（{@link syncSessionHold}）：Tracing 的注册与事件
+   * 都在会话里，会话一释放，正在录的这一窗就丢了，而且丢得没有报错。
+   */
+  private startThreadSampling(tab: TabRecord): void {
+    if (tab.threads?.timer) return;
+    this.stopThreadSampling(tab);
+    const generation = (tab.threadGeneration ?? 0) + 1;
+    tab.threadGeneration = generation;
+    tab.threads = {
+      rows: [],
+      previous: [],
+      startedAt: Date.now(),
+      windows: 0,
+      recording: false,
+      stopped: false,
+    };
+    const record = tab.threads;
+
+    const tick = async (): Promise<void> => {
+      if (tab.threadGeneration !== generation || tab.threads !== record || record.stopped) return;
+      // 上一轮还没收尾就不叠加：Tracing 不能并行开两个会话内录制。
+      if (!record.recording) {
+        record.recording = true;
+        try {
+          await this.captureThreadWindow(tab, record);
+        } catch {
+          // 页面导航或会话被释放；下一轮继续试。
+        } finally {
+          record.recording = false;
+        }
+        if (tab.threadGeneration !== generation || tab.threads !== record || record.stopped) return;
+        this.emitState();
+      }
+      tab.threads.timer = setTimeout(() => void tick(), THREAD_TRACE_INTERVAL_MS);
+      tab.threads.timer.unref?.();
+    };
+    // 第一窗立刻录，别让用户等两秒才看到第一根柱子。
+    void tick();
+    this.syncSessionHold(tab);
+  }
+
+  /** 停止线程采样并丢掉历史。 */
+  private stopThreadSampling(tab: TabRecord): void {
+    if (tab.threads?.timer) clearTimeout(tab.threads.timer);
+    if (tab.threads) tab.threads.stopped = true;
+    delete tab.threads;
+    tab.threadGeneration = (tab.threadGeneration ?? 0) + 1;
+    this.syncSessionHold(tab);
+  }
+
+  /**
+   * 录一个窗口并按线程聚合，把结果并进历史。
+   *
+   * `Tracing.start` 之后必须等到 `Tracing.tracingComplete` 才拿到全部事件：
+   * `end` 只是请求结束，事件分多批 `dataCollected` 回来。提前读会把最后几批
+   * 丢掉，表现为最后活跃的那个线程占用偏低——正好是最该看见的那个。
+   */
+  private async captureThreadWindow(
+    tab: TabRecord,
+    record: NonNullable<TabRecord["threads"]>,
+  ): Promise<void> {
+    const events: TraceEvent[] = [];
+    let complete: (() => void) | undefined;
+    const done = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    // 一个订阅处理两种事件：多订阅一次只是多一个监听器，但少写一份退订。
+    const off = tab.cdp.onEvent((method, params) => {
+      if (method === "Tracing.dataCollected") {
+        const value = (params as { value?: TraceEvent[] }).value;
+        if (Array.isArray(value)) events.push(...value);
+      } else if (method === "Tracing.tracingComplete") {
+        complete?.();
+      }
+    });
+    try {
+      await tab.cdp.send("Tracing.start", {
+        categories: "toplevel",
+        transferMode: "ReportEvents",
+      });
+      await new Promise((resolve) => setTimeout(resolve, THREAD_TRACE_WINDOW_MS));
+      await tab.cdp.send("Tracing.end");
+      // 事件传输有上限时间：一个卡死的页面不能让采样器永远挂着。
+      await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 3_000))]);
+    } finally {
+      off();
+    }
+
+    const { threads } = aggregateThreads(events, THREAD_TRACE_WINDOW_MS);
+    // 合并用的是上一窗的 occupancy，而面板的行还带着曲线历史；两者分开存，
+    // 免得每次都要把历史拆回占用值再拼回去。
+    const merged = mergeThreadWindows(record.previous, threads);
+    record.previous = merged;
+    record.windows += 1;
+    const t = Date.now() - record.startedAt;
+
+    record.rows = merged.slice(0, 24).map((thread) => {
+      const previous = record.rows.find((row) => row.name === thread.name);
+      const history = [...(previous?.history ?? []), { t, percent: thread.percent }];
+      return {
+        name: thread.name,
+        label: threadLabel(thread.name),
+        process: thread.process,
+        percent: thread.percent,
+        peak: Math.max(previous?.peak ?? 0, thread.percent),
+        history: history.slice(-THREAD_HISTORY_MAX),
+        idleWindows: thread.idleWindows ?? 0,
+        ...(thread.housekeeping ? { housekeeping: true } : {}),
+      };
+    });
+  }
+
+  /** 面板读的线程快照。没有开始采样时返回空快照，而不是 undefined。 */
+  threadSnapshot(tabId: string): ThreadSnapshot {
+    const tab = this.findTab(tabId);
+    return {
+      rows: tab?.threads?.rows ?? [],
+      windowMs: THREAD_TRACE_WINDOW_MS,
+      windows: tab?.threads?.windows ?? 0,
+    };
+  }
+
+  /**
+   * 面板的线程分组展开/收起时调用。
+   *
+   * 展开才开始录：Tracing 比计数器贵两个量级，而且录制期间会话是钉住的，
+   * 页面更容易被反自动化检测到。不看着的时候付这个代价没有理由。
+   */
+  setThreadSampling(tabId: string, enabled: boolean): void {
+    const tab = this.findTab(tabId);
+    if (!tab) return;
+    if (enabled) this.startThreadSampling(tab);
+    else this.stopThreadSampling(tab);
+    this.emitState();
   }
 
   /**

@@ -620,6 +620,13 @@ export interface AppSettings {
    */
   perfSampleIntervalMs: number;
   /**
+   * Which performance metrics the panel hides.
+   *
+   * 存「隐藏的」而不是「显示的」：新增指标默认可见，老设置文件不用改。
+   * 线程行不在这里——它们是动态的，始终可见。
+   */
+  perfHiddenMetrics?: string[];
+  /**
    * Engine a blank tab searches with, and the one the address bar falls back to
    * for text that is not an address.
    *
@@ -873,6 +880,7 @@ export type SettingsPatch = Partial<
     | "flowCdpExtended"
     | "perfWindowMs"
     | "perfSampleIntervalMs"
+    | "perfHiddenMetrics"
     | "searchEngineId"
     | "customSearchEngines"
     | "newTabBackground"

@@ -268,6 +268,14 @@ export const settingsPatchSchema = z.object({
     .max(PERF_SAMPLE_INTERVAL_MAX_MS)
     .optional(),
   /**
+   * 面板上被隐藏的指标名。
+   *
+   * 用字符串而不是枚举校验：指标清单会随版本增长，一个旧版本写下的名字在
+   * 新版本里可能已经不存在，那时应当悄悄忽略而不是让整份设置校验失败。
+   * 面板自己按当前清单过滤。
+   */
+  perfHiddenMetrics: z.array(z.string().max(40)).max(40).optional(),
+  /**
    * Only http(s) templates with `%s` are accepted. A custom engine is stored
    * data that later becomes a navigation target, so the shape is checked at the
    * write boundary rather than when it is used.

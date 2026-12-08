@@ -147,6 +147,34 @@ try {
     JSON.stringify(starter.tabs),
   );
 
+  /*
+   * 记录存在不等于页面活着。
+   *
+   * 标签在挂载之前就发布了（舞台不该对着空白画一帧），所以一份「有一条 about:blank」
+   * 的列表也能由一条挂载失败的幽灵记录产生——那种记录会永远 `loading: true`，页面
+   * 上什么都读不到。这里用一次真实读取确认它挂上了。
+   */
+  let starterLoading = starter.tabs[0]?.loading;
+  for (let attempt = 0; attempt < 40 && starterLoading; attempt += 1) {
+    await wait(250);
+    const again = await call("list_browser_tabs");
+    starterLoading = again.tabs.find((tab) => tab.id === starter.tabs[0].id)?.loading;
+  }
+  check("the starter tab finishes loading", starterLoading === false, { loading: starterLoading });
+  /*
+   * 用只读快照确认页面活着。
+   *
+   * `evaluate_browser_page` 属于输入类工具，对 `about:blank` 直接拒绝（不是可操作的
+   * http(s) 页面），所以它证明不了空白页是否挂上。`read_browser_page` 只读渲染结果，
+   * 返回的地址与标题正是这条页面自己的。
+   */
+  const starterPage = await call("read_browser_page", { tabId: starter.tabs[0].id });
+  check(
+    "the starter tab answers a read",
+    starterPage?.url === "about:blank",
+    { url: starterPage?.url, title: starterPage?.title },
+  );
+
   const site = await call("create_site", {
     name: "本地开发站点",
     baseUrl: `http://127.0.0.1:${PAGE_PORT}`,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { IdentityDraft, LoginCaptureNotice, Site, SiteDraft } from "@shared/types";
+import type { Identity, IdentityDraft, LoginCaptureNotice, Site, SiteDraft } from "@shared/types";
 import type { UpdateCheckResult } from "@shared/update";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import BrowserPage from "./components/BrowserPage.vue";
@@ -82,6 +82,13 @@ const bootWatchdog = window.setTimeout(() => {
  */
 const siteDraft = ref<SiteDraft | null>(null);
 const identityDraft = ref<IdentityDraft | null>(null);
+/**
+ * 判断一个捕获字段是不是「租户」。
+ *
+ * 与主进程 `hasSavedLogin` 用的是同一组词：租户是多租户站点上「这是哪个账号」
+ * 的一部分，两边判定不一致会让同一份登录被当成两个账号（或反过来被覆盖）。
+ */
+const TENANT_LABEL = /tenant|租户|org|企业/i;
 /** The in-app guide: the only first-run introduction and the readable handbook. */
 const guideOpen = ref(false);
 const healthOpen = ref(false);
@@ -603,56 +610,79 @@ async function saveCapturedLogin(notice: LoginCaptureNotice): Promise<void> {
     if (!site) return;
   }
   const origin = site.id;
+  /*
+   * 点一下提示就存完，不再弹表单。
+   *
+   * 站点本来就是静默按域名建的，账号却要过一遍预填表单——而那张表单里没有一个
+   * 字段是必须由人当场决定的：名字取用户名、角色 member、颜色随机、起始路径就是
+   * 刚才那一页，租户从捕获里带过来。全部可以事后在账号弹窗里改。让用户在一个
+   * 已经全是正确答案的表单上再点一次「保存」，只是把「确认」说了两遍。
+   */
   const existing = store.identities.find(
     (identity) =>
       identity.username.toLowerCase() === notice.username.toLowerCase() &&
-      identity.siteId === origin,
+      identity.siteId === origin &&
+      identityMatchesTenant(identity, notice),
   );
-  if (existing) {
-    // Same account seen again: updating the password is the only sensible action;
-    // a second identity for one login would split its session in two.
-    identityDraft.value = {
-      id: existing.id,
-      siteId: existing.siteId ?? "",
-      name: existing.name,
-      username: existing.username,
-      role: existing.role,
-      color: existing.color,
-      engineId: existing.engineId,
-      startPath: existing.startPath,
-      passwordMode: "custom",
-      extraFields: [
-        ...(existing.extraFields ? existing.extraFields.map((field) => ({ ...field })) : []),
-        // A tenant the capture saw but the saved account does not carry yet:
-        // this is a different account on the same site, not the same one.
-        ...(notice.extraFields ?? [])
-          .filter(
-            (field) =>
-              field.value.trim() &&
-              !(existing.extraFields ?? []).some(
-                (have) => have.label.trim().toLowerCase() === field.label.trim().toLowerCase(),
-              ),
-          )
-          .map((field) => ({ ...field })),
-      ],
-      note: existing.note,
-      captureToken: notice.token,
-    };
-    return;
-  }
-  identityDraft.value = {
-    siteId: site.id,
-    name: notice.username,
-    username: notice.username,
-    role: "member",
-    color: "teal",
-    passwordMode: "custom",
-    startPath: notice.path || "/",
-    // Pre-filled so a multi-tenant site keeps its tenant: it is part of which
-    // account this is, and the login that just happened typed it.
-    extraFields: (notice.extraFields ?? []).map((field) => ({ ...field })),
-    captureToken: notice.token,
-  };
+  const draft: IdentityDraft = existing
+    ? {
+        // 同一个账号又登录了一次：只更新密码，不动其它字段。重复建一个身份
+        // 会把同一份登录态拆成两半。
+        id: existing.id,
+        siteId: existing.siteId ?? origin,
+        name: existing.name,
+        username: existing.username,
+        role: existing.role,
+        color: existing.color,
+        engineId: existing.engineId,
+        startPath: existing.startPath,
+        passwordMode: "custom",
+        extraFields: [
+          ...(existing.extraFields ? existing.extraFields.map((field) => ({ ...field })) : []),
+          // 捕获里有、已存账号里没有的字段：可能是租户这类后来才开始记的信息。
+          ...(notice.extraFields ?? [])
+            .filter(
+              (field) =>
+                field.value.trim() &&
+                !(existing.extraFields ?? []).some(
+                  (have) => have.label.trim().toLowerCase() === field.label.trim().toLowerCase(),
+                ),
+            )
+            .map((field) => ({ ...field })),
+        ],
+        note: existing.note,
+        captureToken: notice.token,
+      }
+    : {
+        siteId: origin,
+        name: notice.username,
+        username: notice.username,
+        role: "member",
+        color: "teal",
+        passwordMode: "custom",
+        startPath: notice.path || "/",
+        // 多租户站点的租户是「这是哪个账号」的一部分，而它正是刚才登录时输入的。
+        extraFields: (notice.extraFields ?? []).map((field) => ({ ...field })),
+        captureToken: notice.token,
+      };
+  const result = await store.saveIdentity(draft);
+  if (!result) return;
+  // 保存成功才让提示条消失；失败时捕获仍留在主进程里，可以重试。
+  store.clearLoginCapture(notice.token);
+}
+
+/**
+ * 已存账号是否就是这次捕获的那个登录。
+ *
+ * 同名不同租户是两个账号。捕获里没有租户信息时按「可能是同一个」处理——那通常
+ * 是开启了租户捕获之前存下的条目，此时更新密码仍然是更合理的选择。
+ */
+function identityMatchesTenant(identity: Identity, notice: LoginCaptureNotice): boolean {
+  const captured = (notice.extraFields ?? []).find((field) => TENANT_LABEL.test(field.label));
+  if (!captured || !captured.value.trim()) return true;
+  const stored = (identity.extraFields ?? []).find((field) => TENANT_LABEL.test(field.label));
+  if (!stored || !stored.value.trim()) return true;
+  return stored.value.trim().toLowerCase() === captured.value.trim().toLowerCase();
 }
 
 /**

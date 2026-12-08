@@ -503,6 +503,15 @@ export interface EmbeddedSurface {
    */
   readPerfHistory?(tabId: string): Promise<unknown>;
   /**
+   * Starts or stops per-thread tracing, and reads the resulting snapshot.
+   *
+   * Separate from the counter-based sampler because it costs two orders of
+   * magnitude more: `readPerfHistory` reads counters, this records a trace.
+   * Optional for the same reason as the rest of the surface.
+   */
+  setThreadSampling?(tabId: string, enabled: boolean): void;
+  threadSnapshot?(tabId: string): unknown;
+  /**
    * Notes that an AI tool is touching this page, keeping its performance
    * sampler alive for a short tail.
    *
@@ -641,6 +650,8 @@ function surfaceCapabilities(surface: EmbeddedSurface): Record<OptionalSurfaceMe
     setEmulation: present("setEmulation"),
     measurePerformance: present("measurePerformance"),
     readPerfHistory: present("readPerfHistory"),
+    setThreadSampling: present("setThreadSampling"),
+    threadSnapshot: present("threadSnapshot"),
     noteAiActivity: present("noteAiActivity"),
     setMuted: present("setMuted"),
     muteForAi: present("muteForAi"),
@@ -4559,7 +4570,7 @@ export class McpServer {
       {
         name: "measure_browser_performance",
         description:
-          "测量页面当前的实际开销，回答「这个页面卡不卡」。指标与 Chrome 性能监视器同源。返回双口径：顶层 metrics/samples/from/to 是本次观察区间（durationMs）内的统计——负载被区间外的空闲稀释之前先看这里；recent.metrics 是缓冲区全窗口（默认约 20 秒）的统计，用来看趋势。每项给出均值、峰值与峰值时刻、最新值、样本数。默认观察 1 秒。采样在 AI 活动期间及结束后 15 秒内持续，之外没有数据。CPU 均值高＝持续重负载，峰值高但均值低＝某一下卡顿；布局/样式重算的峰值说明那一下在反复排版。samples 为 0 表示这段窗口还没有可用读数（刚开始采样，第一点无法差分），不是页面空闲。逐点数据用 read_browser_performance。",
+          "测量页面当前的实际开销，回答「这个页面卡不卡」。指标与 Chrome 性能监视器同源。返回双口径：顶层 metrics/samples/from/to 是本次观察区间（durationMs）内的统计——负载被区间外的空闲稀释之前先看这里；recent.metrics 是缓冲区全窗口（默认约 20 秒）的统计，用来看趋势。每项给出均值、峰值与峰值时刻、最新值、样本数。默认观察 1 秒。采样在 AI 活动期间及结束后 15 秒内持续，之外没有数据。`cpu` 只算渲染主线程，`otherThreads` 是同一进程其余线程（worker、光栅、合成）——主线程看着闲却卡，看这一项。`script` / `styleTime` / `layoutTime` 把耗时拆成脚本、样式、排版的占比；`layouts` / `styleRecalcs` 是每秒次数。cpu 均值高＝持续重负载，峰值高但均值低＝某一下卡顿。samples 为 0 表示这段窗口还没有可用读数（刚开始采样，第一点无法差分），不是页面空闲。逐点数据用 read_browser_performance。",
         kind: "read",
         inputSchema: object({
           tabId: tabIdProp(),
@@ -4587,6 +4598,38 @@ export class McpServer {
           const read = surface().readPerfHistory;
           if (!read) throw new Error("当前浏览器表面不支持读取性能数据");
           return read.call(surface(), tabId(args));
+        },
+      },
+      {
+        name: "read_browser_threads",
+        description:
+          "读取这一页各条线程的 CPU 占用，用来看「主线程不忙但页面卡」是谁在烧。需要先开始采集：传 durationMs 就采集这么久再返回，传 stop: true 停止并释放。不传则读已有快照。首次采集约需 3 秒出一个窗口。返回按进程分组（渲染 / Worker / GPU / 浏览器）的线程列表，每项含 Chromium 线程名（如 CrRendererMain、DedicatedWorker thread）、占用百分比、峰值与历史点。只覆盖这一页所在的进程组，不含其他标签页。",
+        kind: "read",
+        inputSchema: object({
+          tabId: tabIdProp(),
+          durationMs: integer("采集时长；省略则只读已有快照"),
+          stop: boolean("停止采集并释放"),
+        }),
+        pageTarget: (args) => tabId(args),
+        run: async (args) => {
+          const host = surface();
+          if (!host.setThreadSampling || !host.threadSnapshot) {
+            throw new Error("当前浏览器表面不支持线程采样");
+          }
+          const id = tabId(args);
+          if (args["stop"] === true) {
+            host.setThreadSampling(id, false);
+            return { stopped: true };
+          }
+          if (args["durationMs"] !== undefined) {
+            host.setThreadSampling(id, true);
+            const requested = Number(args["durationMs"]);
+            const waitMs = Number.isFinite(requested)
+              ? Math.min(15_000, Math.max(1_000, Math.trunc(requested)))
+              : 3_000;
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+          }
+          return host.threadSnapshot(id);
         },
       },
       {

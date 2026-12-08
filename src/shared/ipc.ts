@@ -6,6 +6,7 @@ import type {
   EmbeddedTab,
   PerfSample,
   StageRect,
+  ThreadSnapshot,
 } from "./embedded";
 import type { FlowDraft, FlowRunResult } from "./flows";
 import type { ConnectivityProbeResult } from "./proxy";
@@ -332,6 +333,10 @@ export const IPC = {
   embeddedMuted: "embedded:muted",
   /** Reads the samples taken while the performance tab is open. */
   embeddedPerf: "embedded:perf",
+  /** Starts or stops thread-level tracing for the performance tab. */
+  embeddedThreads: "embedded:threads",
+  /** Reads the per-thread occupancy snapshot. */
+  embeddedThreadSnapshot: "embedded:thread-snapshot",
   /** Switches the docked panel between the front-end and our own tabs. */
   embeddedDevtoolsTab: "embedded:devtools-tab",
   embeddedFind: "embedded:find",
@@ -942,6 +947,10 @@ export interface EnsembleApi {
   setEmbeddedMuted(tabId: string, muted: boolean): Promise<EmbeddedTab>;
   /** Samples taken so far while the performance tab was open. */
   readEmbeddedPerf(tabId: string): Promise<PerfSample[]>;
+  /** Starts or stops the per-thread tracing behind the panel's thread group. */
+  setEmbeddedThreadSampling(tabId: string, enabled: boolean): Promise<void>;
+  /** The per-thread occupancy snapshot; empty until sampling has started. */
+  readEmbeddedThreads(tabId: string): Promise<ThreadSnapshot>;
   /** Which tab of the docked panel owns it. */
   showEmbeddedDevtoolsTab(
     tabId: string,

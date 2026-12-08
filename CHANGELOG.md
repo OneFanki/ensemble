@@ -19,6 +19,7 @@
 - **流程的复用更完整**：参数插值覆盖了所有能填文字的字段（含拖拽的两端定位），同一个流程换一组参数就是另一次操作。
 - **AI 会主动把走通的步骤存成流程。** 同一串操作在多个页面或账号上跑过、或预期还要再跑时，它会自己整理成一条带参数的流程并存下来，不必每次都要求它存；保存前先查已有流程，能覆盖就更新而不是再存一份近似的。
 - **AI 会收拾自己开的临时页面。** 为了看一眼而开的标签页，用完就关，不再把标签条塞满；后续还要接着用的页面仍然保留。
+- **登录后点一下就把站点和账号都存好了。** 以前点「保存」还要在一张已经填好所有字段的表单上再点一次；现在站点按域名自动建、账号按刚登录的用户名自动建，需要改的字段事后在账号里改。
 
 #### 修复
 
@@ -26,6 +27,13 @@
 - **等待条件下拉少了两个选项。** 界面里只有 6 种，实际支持 8 种——「等加载完成」和「等接口返回」选不到，后者还缺状态码输入框。
 - **导航到当前地址时，后续步骤打在即将被替换的页面上。** 流程第一步通常是打开站点首页，而运行的页面往往已经在这个地址上；此时「地址对上了」在导航发生前就成立，于是等待立即通过、填写落在旧文档里，新文档加载完内容又回到初始值，表现是「填了没生效」。现在用文档自身的创建时间区分新旧文档。
 - **填写偶发「报告成功、页面没变」。** 浏览器偶尔会把那一次文本提交丢掉，而命令本身不报错——同一个流程连跑几次，会有一两次读到旧值。现在写完会回读字段确认，对不上就换一条输入路径重试，仍不行则明确报错，不再把没写进去的结果当成成功。
+- **内置浏览器里登录 Google 会被判为「可能不安全」。** 页面加载前补上了 Electron 裁掉的三个 Chromium 内置对象（`chrome.csi` / `chrome.loadTimes` / `chrome.app`），手动登录不再被拒。
+- **性能监视器能看见主线程之外的线程了。** 之前只有一条「CPU」，而它只算渲染主线程——一个 worker 跑满的页面读出来和完全空闲一样。现在多两条：**其他线程 CPU**（同一渲染进程内的 worker、光栅、合成，由进程总耗时减主线程耗时得出）与**脚本执行**；另加**样式重算耗时**、**布局耗时**，与原有的每秒次数配对读：次数多而耗时低是便宜的重排，次数少而耗时高是单次昂贵的大重排。这些计数器来自同一次采样，开销不变。
+- **性能面板改成左列表 + 右曲线，可以自己勾选看哪几条。** 之前是一堆曲线上下堆着，每条的数字挂在图上，读起来像「上面那个数字属于下面那条线」。现在左列是勾选框、名称、当前值，右列是曲线，两侧行高一致所以第 n 个名字必然对上第 n 条曲线；数字列固定宽度右对齐，竖着看就是一列整齐的数。峰值不单独占一列——曲线本身就是峰值，右轴刻度也标着它，多一列数字只会把名字挤窄。勾选状态会记住，下次打开还是你选的那几条。
+- **每一行之间有一条分割线，数值和曲线同色。** 分割线正好是上一行的 0 轴和下一行的 100% 轴，所以每行只标上界与中点就够了，相邻两行不会再各标一个 0%/100% 挤在同一条线两侧。数字取它自己那条线的颜色，哪条曲线高了、当前多少，不用再读名字对号。
+- **能展开看每条线程的占用了。** 固定指标下面多一个「线程明细」分组，展开才开始采集——它要真的录一段 trace，比读计数器贵得多。展开后按渲染 / Worker / GPU / 浏览器分组平铺，每行有独立曲线；页面起了几个 worker 就显示几行，始终可见不用勾选。线程会按占用排序，与页面无关的固定开销（GPU 垂直同步几乎每窗都满）排到后面并淡化。AI 侧对应新工具 `read_browser_threads`。
+- **线程名太长时不再把数值挤出左列。** 未映射的 Chromium 内部线程名（`Chrome_ChildIOThread`、`Window owner thread`）比别人长一截，会把这一行的百分比顶到右侧曲线上，两个数字叠在一起。现在名字放不下时省略，完整名字放在悬停提示里。
+- **启动后不再是一扇空窗口。** 之前如果上一个实例还占着 MCP 端口，新窗口里的空白页要等端口重试走完（约九秒）才出现；现在建页不等端口。挂载失败时也不会再留下一条永远转圈的空标签，那种残留还会让「启动时补一个空白页」以为已经有页面而跳过。
 
 ### English
 
@@ -37,6 +45,7 @@
 - **Parameter substitution covers every text field**, so one flow with different parameters is a different run.
 - **The AI now saves sequences it worked out as flows on its own.** When the same steps have run against more than one page or account, or are expected to run again, it writes them down as a parameterized flow instead of repeating them by hand next time — checking existing flows first so it updates rather than saving a near-duplicate.
 - **The AI cleans up tabs it opened for a quick look.** A page opened only to check something is closed once it is done, instead of filling the tab strip; pages later steps still need are kept.
+- **One click after signing in now saves both the site and the account.** Saving used to open a form whose every field was already filled; the site is created from the host and the account from the username just used, and anything worth changing can be edited afterwards from the account.
 
 #### Fixed
 
@@ -44,6 +53,13 @@
 - **The wait-condition list was missing two entries** — "wait for load" and "wait for a response" could not be chosen, and the latter had no status-code field.
 - **Navigating to the address a page was already on let the following steps run against the page being replaced.** The arrival check became true before the navigation started, so a wait passed instantly and a fill landed in the old document, which was then replaced — "I filled it and nothing happened". Arrival is now decided by the document's own creation time.
 - **A fill could report success while the page kept its old value.** The browser occasionally drops the text commit itself without reporting an error — running the same flow a few times, one or two runs read back the old value. A fill now reads the field back, retries over a second input path when the value did not change, and reports a clear failure instead of silently claiming success.
+- **Signing in to Google from the built-in browser was flagged as "this browser or app may not be secure".** Three Chromium built-ins that Electron drops (`chrome.csi` / `chrome.loadTimes` / `chrome.app`) are now restored before the page's own scripts run, and manual sign-in works.
+- **The performance monitor now shows what runs off the main thread.** There was only one "CPU" line and it covered the renderer's main thread alone — a page with a saturated worker read the same as an idle one. Two lines are new: **other threads CPU** (workers, raster, compositor in the same renderer process, derived as process time minus main-thread time) and **script execution**; plus **style recalc time** and **layout time**, which pair with the existing per-second counts: many cheap recalcs read differently from one expensive one. All of it comes from the same sample, so the cost is unchanged.
+- **The performance panel is now a list on the left and curves on the right, with per-row ticks.** It used to stack every chart vertically with its numbers on top of it, so a value read as belonging to the chart below. The left column carries the tick, name and current value; the right column carries the curve; both share one row height, so the nth name always lines up with the nth curve. The number column is fixed-width and right-aligned, which makes it a column of digits you can scan. There is no separate peak column: the curve is the peak, the right axis labels it, and a second number only squeezed the names. The ticks are remembered across restarts.
+- **Rows are divided by rule lines, and each value wears its curve's colour.** A rule line is both the previous row's zero and the next row's 100%, so labelling the top and midpoint is enough per row — adjacent rows no longer print a 0% and a 100% on either side of the same line. The number takes its own curve's colour, so which line is high and by how much no longer requires reading the names.
+- **Per-thread occupancy, behind a group you expand.** Under the fixed metrics there is a "Threads" group; expanding it starts the tracer — it records an actual trace, two orders of magnitude more expensive than reading counters. Rows are grouped by renderer / Worker / GPU / browser, each with its own curve, and they are always visible rather than ticked. Threads are sorted by occupancy; fixed-cost threads unrelated to the page (GPU vsync sits near 100% every window) go to the bottom, dimmed. The matching AI tool is `read_browser_threads`.
+- **Long thread names no longer push the value out of its column.** Unmapped Chromium-internal names (`Chrome_ChildIOThread`, `Window owner thread`) are wider than the rest and used to shove the percentage over the curve area, where it sat on top of the axis labels. A name that does not fit is now ellipsised, with the full text in its tooltip.
+- **The app no longer opens onto an empty window.** When a previous instance still held the MCP port, the starter page waited out the port retry ladder — about nine seconds — before it appeared; creating the page no longer waits on the port. A failed mount also no longer leaves behind a blank tab that spins forever, a leftover that could convince the starter-page logic there was already something open.
 
 ## [2.4.1] - 2026-11-28
 

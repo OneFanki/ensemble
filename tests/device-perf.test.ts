@@ -33,6 +33,32 @@ import {
 import { describe, expect, it } from "vitest";
 
 /**
+ * A sample with every number at zero, for tests that only care about one field.
+ *
+ * Kept as a factory rather than an inline literal: `PerfSample` grows as the
+ * panel shows more counters, and eight hand-written literals meant every
+ * addition broke eight tests that had nothing to do with the new field.
+ */
+function flatSample(): PerfSample {
+  return {
+    t: 0,
+    at: "",
+    cpu: 0,
+    otherThreads: 0,
+    script: 0,
+    styleTime: 0,
+    layoutTime: 0,
+    nodes: 0,
+    listeners: 0,
+    documents: 0,
+    frames: 0,
+    heap: 0,
+    layouts: 0,
+    styleRecalcs: 0,
+  };
+}
+
+/**
  * Device validation and the performance sampler's arithmetic.
  *
  * These are the parts a unit test can judge honestly: what a hand-typed device
@@ -148,6 +174,42 @@ describe("performance sampler", () => {
     expect(sample.cpu).toBe(25);
   });
 
+  it("splits main-thread CPU from the rest of the process", () => {
+    /*
+     * 这一组是「worker 在烧 CPU 但主线程看着很闲」的唯一可读证据。
+     *
+     * `ProcessTime` 覆盖整条渲染进程，`ThreadTime` 只覆盖主线程，差值就是
+     * worker / 光栅 / 合成。真实数据实测过：一个跑满的 worker 会让这个差值
+     * 到 16.9%，而主线程只有 2.5%。
+     */
+    const first = { ProcessTime: 1, ThreadTime: 0.8 };
+    const second = { ProcessTime: 1.584, ThreadTime: 0.876 };
+    const sample = deriveSample(first, second, 3000, 0);
+    // 差值 0.508s / 3s，与实测的 16.9% 同一量级。
+    expect(sample.otherThreads).toBe(16.9);
+    // 主线程那半条曲线保持原来的语义。
+    expect(sample.cpu).toBe(0);
+  });
+
+  it("never reports a negative share for other threads", () => {
+    // 两个计数器不是同一时刻更新的，差值可能短暂为负。负数会画出一条向下
+    // 的曲线，看起来像「线程在还债」。
+    const first = { ProcessTime: 2, ThreadTime: 2 };
+    const second = { ProcessTime: 1.5, ThreadTime: 2.2 };
+    expect(deriveSample(first, second, 1000, 0).otherThreads).toBe(0);
+  });
+
+  it("reports script, style and layout time as shares of the interval", () => {
+    const first = { ScriptDuration: 0, RecalcStyleDuration: 0, LayoutDuration: 0 };
+    const second = { ScriptDuration: 0.1, RecalcStyleDuration: 0.05, LayoutDuration: 0.02 };
+    const sample = deriveSample(first, second, 500, 0);
+    expect(sample.script).toBe(20);
+    expect(sample.styleTime).toBe(10);
+    expect(sample.layoutTime).toBe(4);
+    // 首次读数没有前一份可比，三条都应是「未知」而不是「零」。
+    expect(deriveSample(undefined, second, 500, 0).warmup).toBe(true);
+  });
+
   it("measures each sample over its own interval, not over the whole run", () => {
     // The bug that made the first version useless: passing the *total* elapsed
     // time into every sample averaged a 100ms burst over a minute of history,
@@ -201,7 +263,7 @@ describe("performance sampler", () => {
     // would keep 100 of them spanning far more than the window the chart draws,
     // so the history would claim to be "one window" while holding ten seconds
     // more — invisible in the chart, but wrong the moment anything reads it.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     let history = [
       { ...base, t: 0, nodes: 1 },
       { ...base, t: 5_000, nodes: 2 },
@@ -225,7 +287,7 @@ describe("performance sampler", () => {
     // second chart holding a minute of samples would silently draw the oldest
     // ones clamped at the left edge, which reads as a flat past that never
     // existed.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     let history: PerfSample[] = [];
     for (let t = 0; t <= 20_000; t += 1_000) {
       history = pushSample(
@@ -304,7 +366,7 @@ describe("performance sampler", () => {
   it("spaces chart points by time, not by index", () => {
     // A busy page delays the sampler. Evenly spaced points would hide that gap
     // and misreport when a spike happened, so the x coordinate comes from `t`.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     const history = [
       { ...base, t: 0, nodes: 1 },
       { ...base, t: 100, nodes: 5 },
@@ -328,7 +390,7 @@ describe("performance sampler", () => {
     // then squeezed as more arrived. The chart looked like it was zooming on
     // its own. With a fixed window the newest sample is always at the right
     // edge and a young series occupies only its own sliver of it.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     const young = [
       { ...base, t: 0, nodes: 1 },
       { ...base, t: 100, nodes: 5 },
@@ -364,7 +426,7 @@ describe("performance sampler", () => {
     // The fill is what makes a low series visible. It has to start and end on
     // the baseline, or the shaded region floats below/above the line it belongs
     // to and reads as a second series.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     const history = [
       { ...base, t: 0, nodes: 2 },
       { ...base, t: 500, nodes: 8 },
@@ -403,6 +465,10 @@ describe("performance sampler", () => {
     // the panel without anyone deciding to.
     expect([...PERF_METRICS]).toEqual([
       "cpu",
+      "otherThreads",
+      "script",
+      "styleTime",
+      "layoutTime",
       "heap",
       "nodes",
       "listeners",
@@ -411,6 +477,14 @@ describe("performance sampler", () => {
       "layouts",
       "styleRecalcs",
     ]);
+  });
+
+  it("keeps every percent metric on the same axis unit", () => {
+    // 百分比指标如果有一条按计数标刻度，面板上就会出现两条语义不同的轴。
+    for (const metric of ["cpu", "otherThreads", "script", "styleTime", "layoutTime"] as const) {
+      expect(perfAxisLabel(metric, 0), metric).toBe("0%");
+      expect(perfAxisLabel(metric, 12.4), metric).toBe("12.4%");
+    }
   });
 
   /*
@@ -423,7 +497,7 @@ describe("performance sampler", () => {
    * speed or in the wrong direction, and no amount of rAF hides that.
    */
   it("draws an explicit origin without clamping to the plot", () => {
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     const history = [
       { ...base, t: 0, nodes: 1 },
       { ...base, t: 1_000, nodes: 2 },
@@ -439,7 +513,7 @@ describe("performance sampler", () => {
   it("keeps the static plot's clamping when no origin is given", () => {
     // The default path is the one `measure_performance` and older callers use;
     // it must keep behaving exactly as before.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     const history = [
       { ...base, t: 0, nodes: 1 },
       { ...base, t: 500, nodes: 2 },
@@ -453,7 +527,7 @@ describe("performance sampler", () => {
   it("extends the last reading past the right edge when asked", () => {
     // Without this the curve stops at the newest sample and a gap opens as wide
     // as the time since it was taken — exactly the seam the camera would expose.
-    const base = { at: "", cpu: 0, listeners: 0, documents: 0, frames: 0, heap: 0, layouts: 0, styleRecalcs: 0 };
+    const base = flatSample();
     const history = [
       { ...base, t: 0, nodes: 4 },
       { ...base, t: 1_000, nodes: 9 },
@@ -501,16 +575,9 @@ describe("performance sampler", () => {
     // Samples carry `t` relative to sampling start, not a wall clock, so "now"
     // has to be reconstructed from the moment the newest one was taken.
     const sample: PerfSample = {
+      ...flatSample(),
       at: "2026-01-01T00:00:01.000Z",
       t: 1_000,
-      cpu: 0,
-      nodes: 0,
-      listeners: 0,
-      documents: 0,
-      frames: 0,
-      heap: 0,
-      layouts: 0,
-      styleRecalcs: 0,
     };
     const nowMs = Date.parse("2026-01-01T00:00:01.250Z");
     expect(perfClock(sample, nowMs)).toBe(1_250);
@@ -530,18 +597,7 @@ describe("performance sampler", () => {
  * plausible and wrong.
  */
 describe("performance summary", () => {
-  const sample = (t: number, cpu: number): PerfSample => ({
-    t,
-    at: "",
-    cpu,
-    nodes: 0,
-    listeners: 0,
-    documents: 0,
-    frames: 0,
-    heap: 0,
-    layouts: 0,
-    styleRecalcs: 0,
-  });
+  const sample = (t: number, cpu: number): PerfSample => ({ ...flatSample(), t, cpu });
 
   it("reports the mean, the peak and when the peak happened", () => {
     const history = [sample(0, 2), sample(200, 40), sample(400, 6)];
@@ -617,16 +673,9 @@ describe("performance summary", () => {
  */
 describe("performance window summary", () => {
   const sample = (t: number, cpu: number, overrides: Partial<PerfSample> = {}): PerfSample => ({
+    ...flatSample(),
     t,
-    at: "",
     cpu,
-    nodes: 0,
-    listeners: 0,
-    documents: 0,
-    frames: 0,
-    heap: 0,
-    layouts: 0,
-    styleRecalcs: 0,
     ...overrides,
   });
 

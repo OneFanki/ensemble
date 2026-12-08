@@ -347,11 +347,11 @@ async function saveDraft(draft: {
                 <Play :size="11" />
                 {{ $t("app.flowRun") }}
               </AppButton>
-              <IconButton :ariaLabel="$t('app.flowExportPlaywright')" @click="exportPlaywright(selected)">
-                <Download :size="12" />
-              </IconButton>
               <IconButton :ariaLabel="$t('app.edit')" @click="openEditor(selected)">
                 <Pencil :size="12" />
+              </IconButton>
+              <IconButton :ariaLabel="$t('app.flowExportPlaywright')" @click="exportPlaywright(selected)">
+                <Download :size="12" />
               </IconButton>
               <IconButton variant="danger" :ariaLabel="$t('app.delete')" @click="removeFlow(selected)">
                 <Trash2 :size="12" />

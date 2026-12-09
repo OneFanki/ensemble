@@ -13,10 +13,6 @@
  * （`data-ai-dot` / `data-freeze` / `data-instance-chip`）保留，e2e 仍在用。
  */
 
-import { lastActionAtByTab } from "@shared/ai-dot";
-import type { EmbeddedTab } from "@shared/embedded";
-import { type InstanceFreezeState, instanceFreezeState } from "@shared/instance-freeze";
-import type { Identity, RoleColor } from "@shared/types";
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,11 +22,11 @@ import {
   UsersRound,
   X,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { useAiDotTip } from "../composables/aiDotTip";
 import { useHorizontalStrip } from "../composables/horizontalStrip";
-import { useNowMs } from "../composables/useNowMs";
+import { useAccountRailInteractions } from "../composables/useAccountRailInteractions";
+import { type RailItem, useAccountRailItems } from "../composables/useAccountRailItems";
 import { useEmbeddedStore } from "../stores/embedded";
 import { useWorkspaceStore } from "../stores/workspace";
 
@@ -59,170 +55,7 @@ const { t } = useI18n();
 
 const platform = computed(() => workspace.snapshot?.platform ?? "win32");
 
-/**
- * 一个条目：一个浏览器实例，永远不是一页。
- *
- * 页面自己用 `target="_blank"` 打开的新页（OAuth 弹窗等）属于同一个实例，
- * 不新增条目。
- */
-interface RailItem {
-  /** 根页面 id；同时是稳定 key。 */
-  id: string;
-  instanceId: string;
-  /** 点这个条目时上台的页。 */
-  pageId: string;
-  account: string;
-  /** 没有站点图标时的文字头像：站点名首字；默认会话固定「默」。 */
-  initial: string;
-  color: RoleColor;
-  favicon?: string;
-  onStage: boolean;
-  /** AI 状态：呼吸 / 常亮 / 无标。 */
-  dot: "active" | "recent" | "idle";
-  /**
-   * 状态点的悬停说明；没有点时为 undefined。
-   *
-   * 不是一句话，而是一层小结构：先一颗同色点说明说的是哪个标记，再一句
-   * 状态。完整账号名不在这里，由 `labelOf` 拼上去——它回答的是另一个问题
-   * （「这一行是谁」），没有点时也照样要给。
-   */
-  aiTip?: { text: string; color: string };
-  /** 实例全部页面的冻结状态；映射在 `shared/instance-freeze`。 */
-  freeze: InstanceFreezeState;
-  /** 冻结标识的悬停说明；没有标识时为 undefined。 */
-  freezeTip?: string;
-  /** 系统浏览器实例：点击是提窗。 */
-  external?: boolean;
-  /** 该实例的页面全部拆到了独立窗口：点击只提窗，不占舞台。 */
-  poppedOut?: boolean;
-}
-
-/** 实例在台上会显示的那一页：它自己的活跃页。 */
-function activePageOf(root: EmbeddedTab): EmbeddedTab {
-  const pages = embedded.instancePages(root.instanceId);
-  return pages.find((page) => page.active) ?? root;
-}
-
-/**
- * What a chip is called.
- *
- * Three cases, in order of specificity: it is an account, it is a throwaway, or
- * it is one of the named identities. The identity branch has to read the page's
- * own `profileId` rather than assume the default — a page opened in a
- * user-created identity was labelled "默认身份" here, which is not a cosmetic
- * slip: the chip's whole job is telling the user which jar a window belongs to,
- * and the one they created is exactly the one they cannot infer.
- */
-function accountOf(root: EmbeddedTab): string {
-  const identity = workspace.identities.find((item) => item.id === root.identityId);
-  if (identity) return identity.name;
-  if (root.clean) return t("app.cleanSession");
-  const profiles = workspace.settings.profiles ?? [];
-  const profile =
-    profiles.find((item) => item.id === root.profileId) ??
-    profiles.find((item) => item.id === workspace.settings.defaultProfileId);
-  // The built-in row's stored name is data, not copy: an install that predates a
-  // vocabulary change still holds the old string, so the built-ins are labelled
-  // from the message table and only user rows use their own name.
-  if (!profile || profile.builtin) return t("app.dailyProfile");
-  return profile.name;
-}
-
-/**
- * 一个实例的 AI 状态：它全部页面里最新的一次动作。
- *
- * 日志按页记录，而条目回答的是实例，所以取并集，不是「台上那一页」。
- */
-const aiLastActionByTab = computed(() => lastActionAtByTab(workspace.aiActivity));
-
-/** 驱动 active→recent 的降级，不必等一次状态推送。 */
-const now = useNowMs();
-const aiTip = useAiDotTip();
-
-function lastActionOf(root: EmbeddedTab): number | undefined {
-  let latest: number | undefined;
-  for (const page of embedded.instancePages(root.instanceId)) {
-    const at = aiLastActionByTab.value.get(page.id);
-    if (at !== undefined && (latest === undefined || at > latest)) latest = at;
-  }
-  return latest;
-}
-
-function dotOf(root: EmbeddedTab): {
-  dot: "active" | "recent" | "idle";
-  aiTip?: { text: string; color: string };
-} {
-  const tip = aiTip.tipOf(lastActionOf(root), now.value);
-  if (!tip) return { dot: "idle" };
-  return { dot: tip.state, aiTip: { text: tip.text, color: tip.color } };
-}
-
-/** 一个实例的冻结标识：按它全部页面映射，并给出悬停说明。 */
-function freezeOf(root: EmbeddedTab): { freeze: InstanceFreezeState; tip?: string } {
-  const pages = embedded.instancePages(root.instanceId);
-  const freeze = instanceFreezeState(pages);
-  if (freeze === "awake") return { freeze };
-  return {
-    freeze,
-    tip:
-      freeze === "full"
-        ? t("app.freezeFullTip", { count: pages.length })
-        : t("app.freezePartialTip", {
-            frozen: pages.filter((page) => page.sleeping).length,
-            count: pages.length,
-          }),
-  };
-}
-
-/** 内置实例，按标签顺序（也就是启动顺序）。 */
-const embeddedItems = computed<RailItem[]>(() => {
-  const seen = new Set<string>();
-  const items: RailItem[] = [];
-  for (const tab of embedded.tabs) {
-    if (seen.has(tab.instanceId)) continue;
-    seen.add(tab.instanceId);
-    const root = embedded.instanceRoot(tab);
-    if (!root) continue;
-    const page = activePageOf(root);
-    const resolved = dotOf(root);
-    const frozen = freezeOf(root);
-    const pages = embedded.instancePages(root.instanceId);
-    items.push({
-      id: root.id,
-      instanceId: root.instanceId,
-      pageId: page.id,
-      account: accountOf(root),
-      initial: avatarInitialOf(root),
-      color: root.color ?? "amber",
-      ...(page.favicon ? { favicon: page.favicon } : {}),
-      onStage: embedded.isOnStage(page),
-      dot: resolved.dot,
-      ...(resolved.aiTip ? { aiTip: resolved.aiTip } : {}),
-      freeze: frozen.freeze,
-      ...(frozen.tip ? { freezeTip: frozen.tip } : {}),
-      ...(pages.length > 0 && pages.every((item) => item.popout) ? { poppedOut: true } : {}),
-    });
-  }
-  return items;
-});
-
-/** 系统浏览器实例也进这一列：同一件事，不同的承载面。 */
-const externalItems = computed<RailItem[]>(() =>
-  workspace.instances.map((instance) => ({
-    id: instance.id,
-    instanceId: instance.id,
-    pageId: instance.id,
-    account: instance.label,
-    initial: instance.label.slice(0, 1),
-    color: "amber" as RoleColor,
-    onStage: false,
-    dot: "idle" as const,
-    freeze: "awake" as const,
-    external: true,
-  })),
-);
-
-const items = computed<RailItem[]>(() => [...embeddedItems.value, ...externalItems.value]);
+const { items, closeItem } = useAccountRailItems();
 
 /**
  * 一行的悬停说明。
@@ -247,7 +80,6 @@ function labelOf(item: RailItem): { text: string; dot?: string; detail?: string[
   };
 }
 
-
 /** 站点图标加载失败的条目，退回文字头像。 */
 const failedAvatars = ref<Set<string>>(new Set());
 
@@ -259,63 +91,17 @@ const failedAvatars = ref<Set<string>>(new Set());
  */
 const strip = useHorizontalStrip();
 
-/**
- * 身份条的拖拽排序，与标签条的拖拽同一套手势。
- *
- * 拖动数据用独立的 MIME（`x-ensemble-instance`），和页面拖拽
- * （`x-ensemble-page`）互不误认：把身份拖到舞台上不该被当成页面接收，
- * 反过来也是。外部实例（系统浏览器）不参与——它们的顺序不是本进程的
- * tabs 数组排的，没有可搬的块。
- */
-const dragInstanceId = ref<string | null>(null);
-const chipDropHint = ref<{ instanceId: string; edge: "before" | "after" } | null>(null);
-
-function onChipDragStart(item: RailItem, event: DragEvent): void {
-  if (item.external) {
-    event.preventDefault();
-    return;
-  }
-  dragInstanceId.value = item.instanceId;
-  event.dataTransfer?.setData("application/x-ensemble-instance", item.instanceId);
-  event.dataTransfer?.setData("text/plain", item.instanceId);
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-}
-
-function onChipDragEnd(): void {
-  dragInstanceId.value = null;
-  chipDropHint.value = null;
-}
-
-function onChipDragOver(item: RailItem, event: DragEvent): void {
-  const dragId = dragInstanceId.value;
-  if (!dragId || dragId === item.instanceId || item.external) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  const edge: "before" | "after" = event.clientX - rect.left < rect.width / 2 ? "before" : "after";
-  chipDropHint.value = { instanceId: item.instanceId, edge };
-}
-
-function onChipDragLeave(item: RailItem): void {
-  if (chipDropHint.value?.instanceId === item.instanceId) chipDropHint.value = null;
-}
-
-async function onChipDrop(item: RailItem, event: DragEvent): Promise<void> {
-  event.preventDefault();
-  const dragId = dragInstanceId.value;
-  const hint = chipDropHint.value;
-  chipDropHint.value = null;
-  dragInstanceId.value = null;
-  if (!dragId || dragId === item.instanceId || item.external) return;
-  if (!hint || hint.instanceId !== item.instanceId) return;
-  await embedded.dropInstance(dragId, item.instanceId, hint.edge);
-}
-
-function chipDropClass(item: RailItem): Record<string, boolean> {
-  const hint = chipDropHint.value;
-  if (!dragInstanceId.value || !hint || hint.instanceId !== item.instanceId) return {};
-  return { [`drop-${hint.edge}`]: true };
-}
+const {
+  onChipDragStart,
+  onChipDragEnd,
+  onChipDragOver,
+  onChipDragLeave,
+  onChipDrop,
+  chipDropClass,
+  menu,
+  openMenu,
+  closeFromMenu,
+} = useAccountRailInteractions({ embedded, closeItem });
 
 /**
  * 点一个条目。
@@ -329,7 +115,7 @@ function chipDropClass(item: RailItem): Record<string, boolean> {
  *    才是动作本身，拆出的条目**不能**被「已经在台上」挡掉——它的像素不在
  *    舞台里，点击的唯一意义就是抬起那个窗口。
  */
-function activate(item: RailItem, event: MouseEvent): void {
+function activate(item: RailItem, _event: MouseEvent): void {
   if (props.activeLayer) emit("closeLayer");
   if (item.external) {
     void workspace.focusInstance(item.instanceId);
@@ -339,102 +125,10 @@ function activate(item: RailItem, event: MouseEvent): void {
   void embedded.activate(item.pageId);
 }
 
-/**
- * 一个条目的右键菜单。
- *
- * 关闭原来是一颗常驻在行末的小叉。在竖向列表里它还站得住——行很宽、叉在右端
- * 一格；换成顶栏的横向条目后，一颗叉要吃掉 16px，而条目本身只有一条名字那么
- * 宽，「关掉它」把一个只有一行的条变成两段信息，还很容易误点。
- *
- * 关一个会话本来也不是随手动作，所以它挪到右键菜单：浏览器里关标签、关窗口都
- * 在菜单里，这里沿用同一套。菜单项按条目类型分——内置实例是「关闭」，系统浏览
- * 器实例是「停止」。
- */
-const menu = ref<{ item: RailItem; x: number; y: number } | null>(null);
-
-function openMenu(item: RailItem, event: MouseEvent): void {
-  event.preventDefault();
-  event.stopPropagation();
-  // 菜单贴着指针；靠近窗口右下角时向内翻，免得菜单跑到窗外。
-  const width = 132;
-  const height = 34;
-  menu.value = {
-    item,
-    x: Math.min(event.clientX, window.innerWidth - width - 8),
-    y: Math.min(event.clientY, window.innerHeight - height - 8),
-  };
-}
-
-/** 菜单开着时，任何一次别处的按下、Esc 或滚动都收起它。 */
-function onMenuDismiss(event: Event): void {
-  const target = event.target as Node | null;
-  if (target && (target as HTMLElement).closest?.("[data-rail-menu]")) return;
-  menu.value = null;
-}
-
-watch(menu, (open) => {
-  if (open) {
-    document.addEventListener("pointerdown", onMenuDismiss, true);
-    document.addEventListener("keydown", onMenuKeydown);
-    window.addEventListener("resize", closeMenu);
-    window.addEventListener("scroll", closeMenu, true);
-  } else {
-    document.removeEventListener("pointerdown", onMenuDismiss, true);
-    document.removeEventListener("keydown", onMenuKeydown);
-    window.removeEventListener("resize", closeMenu);
-    window.removeEventListener("scroll", closeMenu, true);
-  }
-});
-
-function onMenuKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape") closeMenu();
-}
-
-function closeMenu(): void {
-  menu.value = null;
-}
-
-onBeforeUnmount(closeMenu);
-
-async function closeFromMenu(): Promise<void> {
-  const target = menu.value?.item;
-  menu.value = null;
-  if (target) await closeItem(target);
-}
-
 /** 三个入口：已经开着的那一层再点一次 = 收起。 */
 function toggleLayer(layer: AccountRailLayer): void {
   if (props.activeLayer === layer) emit("closeLayer");
   else emit("openLayer", layer);
-}
-
-/** 关掉一个内置实例的全部页面 / 停掉一个外部实例。 */
-async function closeItem(item: RailItem): Promise<void> {
-  if (item.external) {
-    await workspace.stopInstance(item.instanceId);
-    return;
-  }
-  for (const page of embedded.instancePages(item.instanceId)) {
-    await embedded.closeTab(page.id);
-  }
-}
-
-/**
- * 条目的文字头像：站点名首字；没有账号的会话按类型给字。
- *
- * 默认会话固定「默」，干净会话「干」——两者都没有站点可借。
- */
-function avatarInitialOf(root: EmbeddedTab): string {
-  const identity = workspace.identities.find((item) => item.id === root.identityId);
-  if (!identity) {
-    // The letter follows the same rule as the name: a user-created identity shows
-    // its own first character, the two built-ins show theirs from the message
-    // table. One source for both, or a chip could say 工 in an avatar above a name
-    // that reads 默认身份.
-    return accountOf(root).slice(0, 1);
-  }
-  const site = workspace.sites.find((item) => item.id === identity.siteId);
-  return (site?.name ?? t("app.identityOrphanSite")).slice(0, 1);
 }
 
 function markAvatarBroken(instanceId: string): void {

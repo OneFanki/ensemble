@@ -1,29 +1,19 @@
 <script setup lang="ts">
 import type { EmbeddedTab } from "@shared/embedded";
-import { NEW_TAB_BACKDROPS, newTabBackdrop } from "@shared/newtab";
-import { enginePreview, isValidEngineTemplate, resolveBrowserInput } from "@shared/search";
+import { newTabBackdrop } from "@shared/newtab";
+import { resolveBrowserInput } from "@shared/search";
 import type { Bookmark } from "@shared/types";
-import {
-  Check,
-  ChevronDown,
-  CornerDownLeft,
-  Palette,
-  Plus,
-  Search,
-  Star,
-} from "lucide-vue-next";
-import { computed, nextTick, ref, watch, type ComponentPublicInstance } from "vue";
 import { onClickOutside } from "@vueuse/core";
+import { Check, ChevronDown, CornerDownLeft, Plus, Search, Star } from "lucide-vue-next";
+import { type ComponentPublicInstance, computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useEmbeddedStore } from "../stores/embedded";
 import { useWorkspaceStore } from "../stores/workspace";
 import BookmarkBar from "./BookmarkBar.vue";
 import Logo from "./Logo.vue";
-import Modal from "./Modal.vue";
-import AppButton from "./ui/AppButton.vue";
-import FormField from "./ui/FormField.vue";
+import NewTabBackdropPicker from "./newtab/NewTabBackdropPicker.vue";
+import NewTabEngineDialog from "./newtab/NewTabEngineDialog.vue";
 import InputShell from "./ui/InputShell.vue";
-import TextField from "./ui/TextField.vue";
 
 /**
  * What a blank page shows instead of an empty white rectangle.
@@ -56,21 +46,15 @@ const { t } = useI18n();
 const query = ref("");
 const error = ref("");
 const engineOpen = ref(false);
-/** The three overlays on this surface, for the click-outside dismissal. */
+/** Overlays on this surface, for click-outside dismissal. */
 const boxRoot = ref<ComponentPublicInstance | null>(null);
 const engineRoot = ref<HTMLElement | null>(null);
-const lookRoot = ref<HTMLElement | null>(null);
 const adding = ref(false);
-const draftName = ref("");
-const draftTemplate = ref("");
-/** The exposed `focus()` of the shared field. */
-const nameInput = ref<{ focus: () => void } | null>(null);
 /** The backdrop picker is a temporary overlay state, never persisted. */
 const picking = ref(false);
 
 const engine = computed(() => workspace.searchEngine);
 const input = computed(() => query.value.trim());
-const preview = computed(() => enginePreview(draftTemplate.value, "示例 query"));
 const backdrop = computed(() => newTabBackdrop(workspace.settings.newTabBackground));
 /**
  * Bookmarks are shown only when both sides agree: the setting is on, and there
@@ -154,9 +138,6 @@ watch(query, () => {
 onClickOutside(engineRoot, () => {
   engineOpen.value = false;
 });
-onClickOutside(lookRoot, () => {
-  picking.value = false;
-});
 onClickOutside(boxRoot, () => {
   suggestDismissed.value = true;
   suggestIndex.value = -1;
@@ -206,31 +187,9 @@ async function pickBackdrop(id: string): Promise<void> {
  * one centred column, and a panel appearing in it pushed the box off centre —
  * the one thing on this surface that must stay where the eye expects it.
  */
-async function startAdding(): Promise<void> {
+function startAdding(): void {
   engineOpen.value = false;
   adding.value = true;
-  draftName.value = "";
-  draftTemplate.value = "";
-  error.value = "";
-  await nextTick();
-  nameInput.value?.focus();
-}
-
-async function saveEngine(): Promise<void> {
-  const name = draftName.value.trim();
-  const template = draftTemplate.value.trim();
-  if (!name || !isValidEngineTemplate(template)) {
-    error.value = t("app.newTabEngineInvalid");
-    return;
-  }
-  const id = `custom-${Date.now().toString(36)}`;
-  const next = [...workspace.settings.customSearchEngines, { id, name, urlTemplate: template }];
-  // Only close on a real save: `saveSettings` answers `undefined` when the write
-  // failed and the toast already explained why.
-  if ((await workspace.saveSettings({ customSearchEngines: next, searchEngineId: id })) === undefined) {
-    return;
-  }
-  adding.value = false;
   error.value = "";
 }
 
@@ -371,80 +330,18 @@ function openBookmark(bookmark: Bookmark): void {
       <p v-if="error && !adding" class="nt-error">{{ error }}</p>
     </div>
 
-    <!--
-      The engine form is a dialog, not a block in the column: this surface is one
-      centred search box, and anything that unfolds under it moves the box while
-      the user is looking at it.
-    -->
-    <Modal
-      v-if="adding"
-      :open="true"
-      :title="t('app.newTabEngineAdd')"
-      width="460px"
-      @close="adding = false"
-    >
-      <form class="engine-form" @submit.prevent="saveEngine">
-        <FormField :label="t('app.newTabEngineName')">
-          <TextField
-            ref="nameInput"
-            v-model="draftName"
-            type="text"
-            maxlength="40"
-          />
-        </FormField>
-        <FormField :label="t('app.newTabEngineTemplate')">
-          <TextField
-            v-model="draftTemplate"
-            mono
-            type="text"
-            spellcheck="false"
-            placeholder="https://example.com/search?q=%s"
-          />
-          <p class="hint">
-            {{ t("app.newTabEngineTemplateHint") }}
-            <span v-if="preview" class="mono preview">{{ preview }}</span>
-          </p>
-        </FormField>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
-      </form>
-      <template #footer>
-        <span class="spacer"></span>
-        <AppButton @click="adding = false">{{ t("app.cancel") }}</AppButton>
-        <AppButton variant="primary" @click="saveEngine">{{ t("app.save") }}</AppButton>
-      </template>
-    </Modal>
+    <NewTabEngineDialog v-if="adding" @close="adding = false" />
 
-    <!--
-      Backdrop picker. A corner control rather than a settings row: the choice
-      is only interesting while looking at the page it changes, and this keeps
-      it out of the way of the search box.
-    -->
-    <div ref="lookRoot" class="nt-look">
-      <div v-if="picking" class="nt-swatches" role="radiogroup" :aria-label="t('app.newTabBackground')">
-        <button
-          v-for="item in NEW_TAB_BACKDROPS"
-          :key="item.id"
-          type="button"
-          role="radio"
-          class="nt-swatch"
-          :class="{ active: item.id === backdrop.id }"
-          :aria-checked="item.id === backdrop.id"
-          :title="t(item.labelKey)"
-          :aria-label="t(item.labelKey)"
-          :data-backdrop="item.id"
-          @click="pickBackdrop(item.id)"
-        ></button>
-      </div>
-      <button
-        type="button"
-        class="nt-look-btn"
-        :aria-label="t('app.newTabBackground')"
-        :aria-expanded="picking"
-        @click="picking = !picking; engineOpen = false"
-      >
-        <Palette :size="14" />
-      </button>
-    </div>
+    <NewTabBackdropPicker
+      :open="picking"
+      :active-backdrop-id="backdrop.id"
+      @toggle="
+        picking = !picking;
+        engineOpen = false;
+      "
+      @close="picking = false"
+      @pick="pickBackdrop"
+    />
   </div>
 </template>
 
@@ -500,10 +397,6 @@ function openBookmark(bookmark: Bookmark): void {
   background: var(--nt-paint, var(--bg));
 }
 
-.nt-swatch {
-  background: var(--nt-swatch-paint, var(--bg));
-}
-
 /*
  * One gradient per colour preset, not two stacked ones. Two washes that each fade to
  * transparent leave a straight seam where their ramps meet — at 5% it is still
@@ -516,10 +409,6 @@ function openBookmark(bookmark: Bookmark): void {
     var(--bg);
 }
 
-.nt-swatch[data-backdrop="aurora"] {
-  --nt-swatch-paint: linear-gradient(135deg, rgb(45 212 191 / 90%) 0%, rgb(139 92 246 / 92%) 100%);
-}
-
 :root[data-theme="light"] .nt-bg[data-backdrop="aurora"] {
   --nt-paint: linear-gradient(135deg, rgb(13 148 136 / 11%) 0%, transparent 42%, transparent 58%, rgb(109 40 217 / 9%) 100%),
     var(--bg);
@@ -528,10 +417,6 @@ function openBookmark(bookmark: Bookmark): void {
 .nt-bg[data-backdrop="dusk"] {
   --nt-paint: linear-gradient(225deg, rgb(251 146 60 / 5%) 0%, transparent 42%, transparent 58%, rgb(244 63 94 / 5%) 100%),
     var(--bg);
-}
-
-.nt-swatch[data-backdrop="dusk"] {
-  --nt-swatch-paint: linear-gradient(225deg, rgb(251 146 60 / 90%) 0%, rgb(244 63 94 / 90%) 100%);
 }
 
 :root[data-theme="light"] .nt-bg[data-backdrop="dusk"] {
@@ -544,10 +429,6 @@ function openBookmark(bookmark: Bookmark): void {
     var(--bg);
 }
 
-.nt-swatch[data-backdrop="night"] {
-  --nt-swatch-paint: linear-gradient(180deg, rgb(59 130 246 / 85%) 0%, rgb(30 64 175 / 80%) 100%);
-}
-
 :root[data-theme="light"] .nt-bg[data-backdrop="night"] {
   --nt-paint: linear-gradient(180deg, rgb(37 99 235 / 12%) 0%, transparent 45%, transparent 60%, rgb(30 64 175 / 10%) 100%),
     var(--bg);
@@ -558,9 +439,6 @@ function openBookmark(bookmark: Bookmark): void {
  * off the frame there; on light that token is nearly the frame colour too, so the
  * grid vanished. The lines get their own colour below rather than borrowing a
  * surface step that means something else.
- *
- * The swatch uses a 6px pitch: a 24px grid in a 20px circle is one line at
- * best, which is not a preview of anything.
  */
 .nt-bg[data-backdrop="grid"] {
   --nt-paint: linear-gradient(var(--line-soft) 1px, transparent 1px) 0 0 / 24px 24px,
@@ -573,17 +451,8 @@ function openBookmark(bookmark: Bookmark): void {
     var(--bg);
 }
 
-.nt-swatch[data-backdrop="grid"] {
-  --nt-swatch-paint: linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 6px 6px,
-    linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 6px 6px, var(--surface-2);
-}
-
 .nt-bg[data-backdrop="plain"] {
   --nt-paint: var(--bg);
-}
-
-.nt-swatch[data-backdrop="plain"] {
-  --nt-swatch-paint: var(--bg);
 }
 
 /*
@@ -872,98 +741,10 @@ function openBookmark(bookmark: Bookmark): void {
   background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-/* The engine dialog's body: the same field/input shape every other dialog uses,
-   so this page's one form does not invent a second style. */
-.engine-form {
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-}
-
-.hint {
-  margin: 0;
-  font-size: 10.5px;
-  color: var(--faint);
-  line-height: 1.5;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.hint .preview {
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.error {
-  margin: 0;
-  font-size: 11px;
-  color: var(--red);
-}
-
-.spacer {
-  flex: 1;
-}
-
 .nt-error {
   margin: 0;
   text-align: center;
   font-size: 11px;
   color: var(--red);
-}
-
-.nt-look {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.nt-swatches {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: var(--shadow-menu);
-}
-
-.nt-swatch {
-  /* 20px, not 18: the preview is a gradient and a grid pitch, and both need the
-     few extra pixels to read as a choice rather than as a dark dot. */
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  cursor: pointer;
-}
-
-.nt-swatch.active {
-  box-shadow:
-    0 0 0 1px var(--surface),
-    0 0 0 2px var(--accent);
-}
-
-.nt-look-btn {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
-  color: var(--faint);
-}
-
-.nt-look-btn:hover {
-  color: var(--text);
-  border-color: var(--line);
 }
 </style>

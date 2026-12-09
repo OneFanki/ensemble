@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -29,21 +29,14 @@ import { describe, expect, it } from "vitest";
  * only way one closes is the OS window being destroyed — there is no in-page
  * exit to animate.
  */
-const dirs = [
-  "components",
-  "components/ui",
-  "components/browser",
-  "components/identities",
-  "components/settings",
-  "components/bookmarks",
-].map((dir) => join(process.cwd(), "src", "renderer", "src", dir));
+const componentsRoot = join(process.cwd(), "src", "renderer", "src", "components");
 
-function vueFiles(): string[] {
+function vueFiles(dir = componentsRoot): string[] {
   const found: string[] = [];
-  for (const dir of dirs) {
-    for (const name of readdirSync(dir)) {
-      if (name.endsWith(".vue")) found.push(join(dir, name));
-    }
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) found.push(...vueFiles(full));
+    else if (name.endsWith(".vue")) found.push(full);
   }
   return found;
 }
@@ -66,13 +59,13 @@ describe("every entrance has an exit", () => {
   // Guide scenes draw diagram choreography: their entrances are the content of
   // the page (a fence drawing itself, a row landing in its beat), not the
   // lifecycle of a layer, and none of them unmounts mid-motion.
-  const files = vueFiles().filter((path) => !path.includes("components\\guide"));
+  const files = vueFiles().filter((path) => !/components[\\/]guide(?:[\\/]|$)/.test(path));
 
   it("keeps an exit beside every Vue-owned entrance", () => {
     const offenders: string[] = [];
     for (const path of files) {
       const css = readFileSync(path, "utf8");
-      const name = path.slice(path.lastIndexOf("\\") + 1);
+      const name = basename(path);
       // Each Transition name used in the template must have a leave rule.
       // Bound names (`:name="…"`) are skipped: the classes they resolve to are
       // chosen at runtime and cannot be matched statically.
@@ -105,7 +98,7 @@ describe("every entrance has an exit", () => {
     const offenders: string[] = [];
     for (const path of files) {
       const css = readFileSync(path, "utf8");
-      const name = path.slice(path.lastIndexOf("\\") + 1);
+      const name = basename(path);
       for (const match of css.matchAll(/<Transition(?:Group)?\s[^>]*?\sname="([\w-]+)"/g)) {
         const transition = match[1] ?? "";
         // The enter class may carry an animation or a transition — both are

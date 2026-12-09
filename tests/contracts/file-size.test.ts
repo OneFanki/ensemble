@@ -15,14 +15,7 @@ import { listSourceFiles, readSource } from "./_helpers";
  */
 const DEFAULT_MAX_LINES = 800;
 
-const LEGACY_CEILINGS: Record<string, number> = {
-  "src/renderer/src/stores/workspace.ts": 1_250,
-  "src/renderer/src/App.vue": 1_080,
-  "src/renderer/src/components/AccountRail.vue": 1_055,
-  "src/renderer/src/components/NewTabPage.vue": 1_000,
-  "src/renderer/src/components/PerformancePanel.vue": 920,
-  "src/renderer/src/components/IdentityDialog.vue": 860,
-};
+const LEGACY_CEILINGS: Record<string, number> = {};
 
 function lineCount(relPath: string): number {
   const text = readSource(relPath);

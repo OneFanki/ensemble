@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_NEW_TAB_BACKDROP, NEW_TAB_BACKDROPS, newTabBackdrop } from "../src/shared/newtab";
 import { messages } from "../src/renderer/src/i18n/messages";
+import { DEFAULT_NEW_TAB_BACKDROP, NEW_TAB_BACKDROPS, newTabBackdrop } from "../src/shared/newtab";
 
 describe("newTabBackdrop", () => {
   it("returns the requested preset", () => {
@@ -56,10 +56,16 @@ describe("backdrop presets", () => {
    * preset added to the list but not to the sheet) is a source-level mistake.
    */
   it("paints every preset in both themes", () => {
-    const sheet = readFileSync(
-      new URL("../src/renderer/src/components/NewTabPage.vue", import.meta.url),
-      "utf8",
-    );
+    const sheet = [
+      readFileSync(
+        new URL("../src/renderer/src/components/NewTabPage.vue", import.meta.url),
+        "utf8",
+      ),
+      readFileSync(
+        new URL("../src/renderer/src/components/newtab/NewTabBackdropPicker.vue", import.meta.url),
+        "utf8",
+      ),
+    ].join("\n");
     for (const preset of NEW_TAB_BACKDROPS) {
       const swatch = `.nt-swatch[data-backdrop="${preset.id}"]`;
       const surface = `.nt-bg[data-backdrop="${preset.id}"]`;
@@ -87,10 +93,16 @@ describe("backdrop presets", () => {
   it("keeps the paint free of fetched assets", () => {
     // Every backdrop has to paint before the first network call; a `url()` would
     // turn the new-tab surface into something that can flash empty.
-    const sheet = readFileSync(
-      new URL("../src/renderer/src/components/NewTabPage.vue", import.meta.url),
-      "utf8",
-    );
+    const sheet = [
+      readFileSync(
+        new URL("../src/renderer/src/components/NewTabPage.vue", import.meta.url),
+        "utf8",
+      ),
+      readFileSync(
+        new URL("../src/renderer/src/components/newtab/NewTabBackdropPicker.vue", import.meta.url),
+        "utf8",
+      ),
+    ].join("\n");
     const block = sheet.slice(sheet.indexOf("--nt-paint:"), sheet.lastIndexOf("--nt-paint:"));
     expect(block).not.toMatch(/url\(/);
   });

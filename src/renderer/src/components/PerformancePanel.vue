@@ -5,18 +5,31 @@ import {
   PERCENT_METRICS,
   PERF_SAMPLE_INTERVAL_DEFAULT_MS,
   PERF_WINDOW_DEFAULT_MS,
-  perfArea,
-  perfAxisLabel,
   perfAxisMax,
   perfCamera,
   perfClock,
-  perfPolyline,
-  perfSparkPoints,
 } from "@shared/embedded";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWorkspaceStore } from "../stores/workspace";
 import SelectField from "./SelectField.vue";
+import {
+  AXIS_DROP_MS,
+  CHART_HEIGHT,
+  CHART_WIDTH,
+  INTERVAL_OPTIONS,
+  METRIC_COLORS,
+  METRIC_LABELS,
+  type PerfLane,
+  WINDOW_OPTIONS,
+  computeMetricLanes,
+  computeThreadLanes,
+  formatPerfValue,
+  groupThreadRows,
+  peakPerfValue,
+  samePerfSeries,
+  threadProcessColor,
+} from "./perf/perfModel";
 
 /**
  * Performance monitor: the same numbers Chrome's own panel shows, as a live
@@ -59,20 +72,6 @@ const props = defineProps<{ tabId: string }>();
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();
-
-const WINDOW_OPTIONS = [
-  { value: "10000", label: "10 s" },
-  { value: "20000", label: "20 s" },
-  { value: "60000", label: "1 min" },
-  { value: "120000", label: "2 min" },
-];
-
-const INTERVAL_OPTIONS = [
-  { value: "100", label: "100 ms" },
-  { value: "200", label: "200 ms" },
-  { value: "500", label: "500 ms" },
-  { value: "1000", label: "1 s" },
-];
 
 function setWindow(value: string | undefined): void {
   void workspace.saveSettings({ perfWindowMs: Number(value ?? PERF_WINDOW_DEFAULT_MS) });
@@ -120,19 +119,13 @@ let reading = false;
 const baseT = ref(0);
 const camera = ref(0);
 
-function sameSeries(a: PerfSample[], b: PerfSample[]): boolean {
-  if (a.length !== b.length) return false;
-  if (a.length === 0) return true;
-  return a[0]!.t === b[0]!.t && a[a.length - 1]!.t === b[b.length - 1]!.t;
-}
-
 async function poll(): Promise<void> {
   if (reading) return;
   reading = true;
   try {
     const next = await window.ensemble.readEmbeddedPerf(props.tabId);
     if (!alive) return;
-    if (sameSeries(next, history.value)) return;
+    if (samePerfSeries(next, history.value)) return;
     const newest = next[next.length - 1];
     baseT.value = newest ? newest.t - windowMs.value : 0;
     history.value = next;
@@ -232,86 +225,16 @@ onBeforeUnmount(() => {
 const latest = computed(() => history.value[history.value.length - 1]);
 
 function valueOf(metric: PerfMetric, sample = latest.value): string {
-  if (!sample) return "—";
-  switch (metric) {
-    case "heap":
-      return formatBytes(sample.heap);
-    case "layouts":
-    case "styleRecalcs":
-      return sample[metric].toFixed(1);
-    default:
-      return PERCENT_METRICS.has(metric) ? `${sample[metric].toFixed(1)}%` : String(sample[metric]);
-  }
-}
-
-/**
- * 窗口内的峰值，只用于 Y 轴刻度。
- *
- * 面板不再单独显示一行峰值数字：曲线本身就是峰值，右轴的刻度也标出了它，
- * 而多一列数字会把名字挤窄（实测为了塞下两列数字，长名字被截成「主线程…」）。
- * 刻度需要的是数值，所以这个函数留在组件里而不是搬进 shared。
- */
-function peakValueOf(metric: PerfMetric): number {
-  let peak = 0;
-  for (const sample of history.value) {
-    if (sample.warmup && PERCENT_METRICS.has(metric)) continue;
-    if (sample[metric] > peak) peak = sample[metric];
-  }
-  return peak;
-}
-
-const METRIC_LABELS: Record<PerfMetric, string> = {
-  cpu: "app.perfCpu",
-  otherThreads: "app.perfOtherThreads",
-  script: "app.perfScript",
-  styleTime: "app.perfStyleTime",
-  layoutTime: "app.perfLayoutTime",
-  nodes: "app.perfNodes",
-  listeners: "app.perfListeners",
-  documents: "app.perfDocuments",
-  frames: "app.perfFrames",
-  heap: "app.perfHeap",
-  layouts: "app.perfLayouts",
-  styleRecalcs: "app.perfStyleRecalcs",
-};
-
-/**
- * The hue for a metric's category.
- *
- * CPU的几条同色系：它们都是「这段时间花在哪儿」的分项，同一组读起来才能
- * 直接对比；结构类用蓝色，与耗时区分开。线程行按进程取色，见 `threadColor`。
- */
-const METRIC_COLORS: Record<PerfMetric, string> = {
-  cpu: "var(--amber)",
-  // 比主线程淡一档：同一条进程里的另一半，从属关系要看得出来。
-  otherThreads: "color-mix(in srgb, var(--amber) 55%, transparent)",
-  script: "var(--amber)",
-  styleTime: "var(--rose)",
-  layoutTime: "var(--rose)",
-  heap: "var(--violet)",
-  nodes: "var(--blue)",
-  listeners: "var(--blue)",
-  documents: "var(--blue)",
-  frames: "var(--blue)",
-  layouts: "var(--rose)",
-  styleRecalcs: "var(--rose)",
-};
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  const power = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${(bytes / 1024 ** power).toFixed(power === 0 ? 0 : 1)} ${units[power]}`;
+  return formatPerfValue(metric, sample);
 }
 
 const axisState = ref<Record<string, number>>({});
 
 function axisFor(metric: PerfMetric): number {
   if (PERCENT_METRICS.has(metric)) return 100;
-  return axisState.value[metric] ?? perfAxisMax(peakValueOf(metric));
+  return axisState.value[metric] ?? perfAxisMax(peakPerfValue(history.value, metric));
 }
 
-const AXIS_DROP_MS = 2_000;
 const lastAxisDrop = new Map<string, number>();
 
 function refreshAxes(): void {
@@ -320,7 +243,7 @@ function refreshAxes(): void {
   let changed = false;
   for (const metric of PERF_METRICS) {
     if (PERCENT_METRICS.has(metric)) continue;
-    const needed = perfAxisMax(peakValueOf(metric));
+    const needed = perfAxisMax(peakPerfValue(history.value, metric));
     const current = next[metric];
     if (current === undefined || needed > current) {
       next[metric] = needed;
@@ -335,95 +258,15 @@ function refreshAxes(): void {
   if (changed) axisState.value = next;
 }
 
-const CHART_WIDTH = 100;
-const CHART_HEIGHT = 40;
+const lanes = computed<Record<PerfMetric, PerfLane>>(() =>
+  computeMetricLanes(history.value, windowMs.value, baseT.value, axisFor),
+);
 
-interface Lane {
-  ticks: [string, string, string];
-  line: string;
-  area: string;
-}
+const threadLanes = computed<Record<string, PerfLane>>(() => computeThreadLanes(threads.value));
 
-const lanes = computed<Record<PerfMetric, Lane>>(() => {
-  const result = {} as Record<PerfMetric, Lane>;
-  for (const metric of PERF_METRICS) {
-    const top = axisFor(metric);
-    const points = perfSparkPoints(
-      history.value,
-      metric,
-      CHART_WIDTH,
-      CHART_HEIGHT,
-      top,
-      windowMs.value,
-      { origin: baseT.value, extendRight: true },
-    );
-    result[metric] = {
-      ticks: [
-        perfAxisLabel(metric, top),
-        perfAxisLabel(metric, top / 2),
-        perfAxisLabel(metric, 0),
-      ],
-      line: perfPolyline(points),
-      area: perfArea(points, CHART_HEIGHT),
-    };
-  }
-  return result;
-});
+const threadGroups = computed(() => groupThreadRows(threads.value.rows));
 
-/**
- * Thread lanes, keyed by thread name.
- *
- * Percent on a fixed 0–100 scale, same as the CPU metrics: a worker at 3% must
- * look like 3%, not fill its lane because it happens to be the busiest thread.
- * The thread history is its own series with its own timestamps (one point per
- * trace window), so it gets its own path builder rather than `perfSparkPoints`,
- * which expects `PerfSample[]`.
- */
-const threadLanes = computed<Record<string, Lane>>(() => {
-  const result: Record<string, Lane> = {};
-  const snapshot = threads.value;
-  if (snapshot.rows.length === 0) return result;
-  const span = Math.max(snapshot.windowMs * 8, snapshot.windows * snapshot.windowMs);
-  const origin = Math.max(0, (snapshot.rows[0]?.history.at(-1)?.t ?? 0) - span);
-  for (const row of snapshot.rows) {
-    const points = row.history.map((point) => ({
-      x: ((point.t - origin) / span) * CHART_WIDTH,
-      y: CHART_HEIGHT - (Math.min(100, point.percent) / 100) * CHART_HEIGHT,
-    }));
-    result[row.name] = {
-      ticks: ["100%", "50%", "0%"],
-      line: perfPolyline(points),
-      area: perfArea(points, CHART_HEIGHT),
-    };
-  }
-  return result;
-});
-
-/** Thread rows grouped by process, so "the renderer" reads as one block. */
-const threadGroups = computed(() => {
-  const groups: Array<{ key: string; rows: typeof threads.value.rows }> = [];
-  const order = ["renderer", "worker", "gpu", "browser", "other"] as const;
-  for (const process of order) {
-    const rows = threads.value.rows.filter((row) => row.process === process);
-    if (rows.length > 0) groups.push({ key: process, rows });
-  }
-  return groups;
-});
-
-function threadColor(process: string): string {
-  switch (process) {
-    case "renderer":
-      return "var(--amber)";
-    case "worker":
-      return "var(--teal, var(--amber))";
-    case "gpu":
-      return "var(--violet)";
-    case "browser":
-      return "var(--blue)";
-    default:
-      return "var(--muted)";
-  }
-}
+const threadColor = threadProcessColor;
 </script>
 
 <template>

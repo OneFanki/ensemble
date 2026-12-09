@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ROLE_COLORS } from "@shared/defaults";
-import type { Engine, IdentityDraft, RoleColor } from "@shared/types";
+import type { Engine, IdentityDraft } from "@shared/types";
 import { ChevronRight, Eye, EyeOff, Link2, RotateCcw, Trash2, Unlink } from "lucide-vue-next";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -8,6 +8,14 @@ import { useConfirmStore } from "../stores/confirm";
 import { useWorkspaceStore } from "../stores/workspace";
 import ComboBox from "./ComboBox.vue";
 import ExtraLoginFields from "./ExtraLoginFields.vue";
+import {
+  buildEngineSelectOptions,
+  buildReferenceOptions,
+  buildRoleColorLabels,
+  buildSiteSelectOptions,
+  usesAdvancedIdentityFields,
+  validateIdentityDraft,
+} from "./identities/identityDialogHelpers";
 import Modal from "./Modal.vue";
 import SelectField from "./SelectField.vue";
 import AppButton from "./ui/AppButton.vue";
@@ -43,19 +51,8 @@ const newSiteName = ref("");
 const newSiteUrl = ref("");
 const creatingSite = ref(false);
 
-/**
- * Whether the account already carries a value that only the fold holds.
- *
- * The fold is where every non-required field lives, so an account that uses one
- * of them opens with the fold down — editing must not start by hiding the
- * engine override or the note it was saved with.
- */
-function usesAdvanced(draft: IdentityDraft): boolean {
-  return Boolean(draft.engineId || draft.note || (draft.startPath && draft.startPath !== "/"));
-}
-
 /** The advanced fold, closed unless the account already lives here. */
-const advancedOpen = ref(usesAdvanced(props.draft));
+const advancedOpen = ref(usesAdvancedIdentityFields(props.draft));
 
 watch(
   () => props.draft,
@@ -64,17 +61,11 @@ watch(
     password.value = "";
     editingSitePassword.value = false;
     creatingSite.value = false;
-    advancedOpen.value = usesAdvanced(next);
+    advancedOpen.value = usesAdvancedIdentityFields(next);
   },
 );
 
-const siteOptions = computed(() =>
-  store.sites.map((site) => ({
-    value: site.id,
-    label: site.name,
-    hint: site.baseUrl,
-  })),
-);
+const siteOptions = computed(() => buildSiteSelectOptions(store.sites));
 
 /**
  * Creating a site from inside the dialog.
@@ -115,30 +106,9 @@ const credentialsHint = computed(() => {
   return t("app.referenceHint");
 });
 
-/**
- * Candidate sources for a reference: identities on the same site that are not
- * themselves references. References are one level deep by design, so offering a
- * reference here would only produce an error on save.
- */
-const referenceOptions = computed(() => {
-  const excluded = new Set([form.id]);
-  return store.identities
-    .filter(
-      (identity) =>
-        !excluded.has(identity.id) &&
-        identity.siteId !== form.siteId &&
-        identity.passwordMode !== "reference",
-    )
-    .map((identity) => {
-      const site = store.sites.find((item) => item.id === identity.siteId);
-      return {
-        id: identity.id,
-        name: identity.name,
-        username: identity.username,
-        siteName: site?.name ?? "",
-      };
-    });
-});
+const referenceOptions = computed(() =>
+  buildReferenceOptions(store.identities, store.sites, form.id, form.siteId),
+);
 
 const referencing = computed(() => form.passwordMode === "reference");
 
@@ -202,14 +172,13 @@ async function detach(): Promise<void> {
   editingSitePassword.value = false;
 }
 
-const engineOptions = computed(() => [
-  { value: "__inherit__", label: t("app.inheritSiteDefault") },
-  ...props.engines.map((engine) => ({
-    value: engine.id,
-    label: `${engine.brand} ${engine.version ?? ""}`.trim(),
-    hint: engine.cdp ? t("app.cdpMode") : t("app.externalMode"),
-  })),
-]);
+const engineOptions = computed(() =>
+  buildEngineSelectOptions(props.engines, {
+    inherit: t("app.inheritSiteDefault"),
+    cdp: t("app.cdpMode"),
+    external: t("app.externalMode"),
+  }),
+);
 
 const engineValue = computed(() => form.engineId ?? "__inherit__");
 
@@ -223,50 +192,16 @@ const referenceSelectOptions = computed(() =>
 );
 
 // Reactive so the swatch tooltips follow a runtime language switch.
-const colorLabels = computed<Record<RoleColor, string>>(() => ({
-  amber: t("app.colorAmber"),
-  teal: t("app.colorTeal"),
-  violet: t("app.colorViolet"),
-  rose: t("app.colorRose"),
-  blue: t("app.colorBlue"),
-  slate: t("app.colorSlate"),
-}));
+const colorLabels = computed(() => buildRoleColorLabels(t));
 
 function submit() {
   error.value = null;
-  if (!form.siteId) {
-    error.value = t("app.errIdentitySite");
+  const result = validateIdentityDraft(form, password.value);
+  if ("errorKey" in result) {
+    error.value = t(result.errorKey);
     return;
   }
-  if (form.passwordMode === "reference") {
-    if (!form.credentialFrom) {
-      error.value = t("app.errReferenceSource");
-      return;
-    }
-    emit("save", {
-      ...form,
-      name: form.name.trim(),
-      username: form.username.trim(),
-      role: form.role.trim() || "member",
-      password: undefined,
-    });
-    return;
-  }
-  if (!form.name.trim()) {
-    error.value = t("app.errDisplayName");
-    return;
-  }
-  if (!form.username.trim()) {
-    error.value = t("app.errUsername");
-    return;
-  }
-  emit("save", {
-    ...form,
-    name: form.name.trim(),
-    username: form.username.trim(),
-    role: form.role.trim() || "member",
-    password: password.value || undefined,
-  });
+  emit("save", result.draft);
 }
 
 async function saveSitePassword() {

@@ -334,7 +334,7 @@ export function browserActionsTools(ctx: ToolContext): ToolDefinition[] {
     {
       name: "run_browser_script",
       description:
-        "在标签页里运行一段 Playwright 风格的异步脚本，一次调用完成多步定位、点击、填写、等待与断言，大幅减少多轮工具往返。脚本沙箱内置 page（goto/goBack/goForward/reload/url/title/locator/getByLabel/getByText/getByRole/getByPlaceholder/getByTestId/keyboard/mouse/waitForSelector/waitForURL/waitForLoadState/waitForResponse/evaluate/screenshot）与 expect（toHaveURL/toHaveTitle/toBeVisible/toBeHidden/toHaveText/toContainText/toHaveValue/toHaveAttribute/toBeTruthy 等及 .not），也可使用 step 与 vars。返回值上限 64KB；timeoutMs 默认 30000，上限 300000。",
+        "在单个标签页里运行一段 Playwright 风格异步脚本，一次调用完成多步定位、交互、等待与 web-first 自动重试断言。内置 page（goto/goBack/goForward/reload/url/title/locator/getByRole/getByLabel/getByText/getByPlaceholder/getByTestId/dblclick/keyboard/mouse/waitForSelector/waitForURL/waitForLoadState/waitForResponse/waitForTimeout/evaluate/screenshot，locator 支持纯 CSS .locator()、.filter({ hasText, hasNotText, visible })、.first/.last/.nth、.count/.clear/.dblclick/.isChecked/.isDisabled/.isEnabled/.isEditable）与 expect（toBeVisible/toBeHidden/toHaveText/toContainText/toHaveValue/toHaveAttribute/toHaveCount/toBeChecked/toBeDisabled/toBeEnabled/toBeEditable/toHaveURL/toHaveTitle 及 .not）。边界：这是受控单页子集，不支持 import/test()/page.route/frameLocator/跨源 iframe/多页 context；完整测试套件请用 export_flow_playwright 导出 .spec.ts。返回值上限 64KB；timeoutMs 默认 30000，上限 300000。",
       kind: "run",
       inputSchema: object(
         {

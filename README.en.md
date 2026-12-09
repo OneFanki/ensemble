@@ -81,7 +81,7 @@ Turn on AI access in settings and paste the endpoint config into any MCP client 
 ```
 
 - **Progressive tool discovery (default)**: Instead of flooding every turn with 70+ full JSON Schemas, Ensemble advertises two compact entry tools — `describe_tools` (carrying a grouped one-line catalog) and `call_tool`. The AI loads full schemas only for the tools it actually needs, cutting tool-definition token overhead by over 80%. Switch back to "Full list" in Settings anytime.
-- **Playwright-style scripts & `.spec.ts` export**: Call `run_browser_script` to execute multi-step async Playwright-style scripts (`page` and `expect`) inside already-signed-in tabs in a single round trip. Save working sequences as flows with `save_flow`, then export them from the Flows page or via `export_flow_playwright` as standalone `@playwright/test` `.spec.ts` files — secrets automatically turn into `process.env.*` reads for CI.
+- **Playwright-style scripts & `.spec.ts` export**: Call `run_browser_script` to run a guarded single-tab subset of Playwright's `page` and web-first retrying `expect` APIs inside already-signed-in tabs (covers locators, `.filter()`, CSS `.locator()` chaining, actions, and state assertions; excludes `page.route`, `frameLocator`, and multi-page `context`). Save working sequences with `save_flow`, then export them from the Flows page or via `export_flow_playwright` as standalone `@playwright/test` `.spec.ts` files — secrets automatically turn into `process.env.*` reads for CI.
 - **Human-in-the-loop**: Give your AI a staging URL and a super-admin login; it sets up tenant accounts and opens pages in the same main window where you can watch and take over immediately.
 
 Hard boundaries:

@@ -75,7 +75,7 @@ Ensemble 把每个身份变成一套独立的登录数据：账号一键进站�
 ```
 
 - **渐进式工具发现（默认开启）**：面对 70+ 个工作区与浏览器工具，默认只向 AI 暴露 `describe_tools`（附带一句话分组速览，类似 Skills 索引）与 `call_tool`，用到哪个工具才按需读取它的完整参数 schema，大幅降低每次对话的上下文开销。需要客户端逐项列出所有工具时，可在设置页切回「完整列表」。
-- **Playwright 风格脚本与一键导出**：AI 可通过 `run_browser_script` 在已登录的内置标签页里直接执行包含 `page` / `expect` 的 Playwright 风格异步脚本，一次调用串联多步交互与断言；走通后用 `save_flow` 存成流程，随时在流程页或用 `export_flow_playwright` 导出为标准 `@playwright/test` 的 `.spec.ts` 文件，明文密码自动转为读取环境变量，直接放进仓库和 CI 跑。
+- **Playwright 风格脚本与一键导出**：AI 可通过 `run_browser_script` 在已登录的内置标签页里直接运行单页 Playwright 常用 `page` / `expect` 子集（含自动重试断言、`.filter()` 与 CSS 链式定位，不含 `page.route` / `frameLocator` / 多页 `context`）；走通后用 `save_flow` 存成流程，随时在流程页或用 `export_flow_playwright` 导出为标准 `@playwright/test` 的 `.spec.ts` 文件，明文密码自动转为读取环境变量，直接放进仓库和 CI 跑。
 - **人机同台协作**：给 AI 一个测试环境地址和超管账号，它能建齐站点与租户账号并打开页面，你在主窗口里随时看得见、随时接手。
 
 几条硬边界：

@@ -553,6 +553,7 @@ export class EmbeddedBrowser {
       fillLogin: (id) => this.fillLogin(id),
       wait: (id, opts) => this.wait(id, opts),
       attributes: (id, target, names) => this.attributes(id, target, names),
+      elementInfo: (id, target) => this.elementInfo(id, target),
       visibility: (id, target) => this.visibility(id, target),
       readPageActivity: (id) => this.readPageActivity(id),
       readRequests: (id, opts) => this.readRequests(id, opts),

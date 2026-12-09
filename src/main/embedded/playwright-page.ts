@@ -1,17 +1,33 @@
 /**
- * Lightweight Playwright-compatible `page` and `expect` facade for Ensemble's
+ * Lightweight Playwright-compatible `page` and `locator` facade for Ensemble's
  * script runtime (`flow-script.ts` and MCP `run_browser_script`).
  *
- * ## Why this exists
+ * ## Capability scope
  *
- * LLMs and test engineers already know Playwright's locator and assertion API
- * cold (`page.getByRole`, `page.getByLabel`, `locator.fill`, `expect(...).toBeVisible`).
- * Wrapping Ensemble's own CDP action primitives in this familiar surface lets
- * both AI agents and existing Playwright snippets run directly inside Ensemble's
- * multi-identity tabs without bypassing Ensemble's security boundary (no `fs`,
- * no `process`, no raw credentials, full origin-gate and timeout enforcement).
+ * This is a single-tab, guarded Playwright-style subset mapped onto Ensemble's
+ * CDP primitives — NOT an embedded `playwright-core` runtime. It supports
+ * standard locators (`locator`, `getByRole`, `getByLabel`, `getByText`,
+ * `getByPlaceholder`, `getByTestId`, CSS descendant `.locator(...)`,
+ * `.filter({ hasText, hasNotText, visible })`, `.first/.last/.nth`), common
+ * actions, and web-first retrying `expect(...)` matchers while staying inside
+ * Ensemble's origin gate, password redaction, and timeout budget.
  */
 import type { FlowTarget, WaitCondition } from "@shared/flows";
+
+export { createPlaywrightExpect, type PlaywrightExpectOptions } from "./playwright-expect";
+
+export interface PlaywrightTarget extends FlowTarget {
+  hasText?: string;
+  hasNotText?: string;
+  visible?: boolean;
+}
+
+export interface PlaywrightElementState {
+  visible: boolean;
+  enabled: boolean;
+  checked?: boolean;
+  editable?: boolean;
+}
 
 export interface PlaywrightBackend {
   navigate(url: string): Promise<unknown>;
@@ -19,40 +35,50 @@ export interface PlaywrightBackend {
   forward?(): Promise<unknown>;
   reload?(): Promise<unknown>;
   url?(): string;
-  click(target: FlowTarget | string): Promise<unknown>;
-  fill(target: FlowTarget | string, value: string): Promise<unknown>;
-  type?(target: FlowTarget | string, value: string, submit?: boolean): Promise<unknown>;
-  select(target: FlowTarget | string, option: string): Promise<unknown>;
+  click(target: PlaywrightTarget | string): Promise<unknown>;
+  fill(target: PlaywrightTarget | string, value: string): Promise<unknown>;
+  type?(target: PlaywrightTarget | string, value: string, submit?: boolean): Promise<unknown>;
+  select(target: PlaywrightTarget | string, option: string): Promise<unknown>;
   press(key: string): Promise<unknown>;
-  hover(target: FlowTarget | string): Promise<unknown>;
+  hover(target: PlaywrightTarget | string): Promise<unknown>;
   scroll(options?: {
-    target?: FlowTarget | string;
+    target?: PlaywrightTarget | string;
     deltaX?: number;
     deltaY?: number;
   }): Promise<unknown>;
-  check(target: FlowTarget | string, desired: boolean): Promise<unknown>;
-  setFiles(target: FlowTarget | string, paths: string[]): Promise<unknown>;
-  drag(from: FlowTarget | string, to: FlowTarget | string): Promise<unknown>;
+  check(target: PlaywrightTarget | string, desired: boolean): Promise<unknown>;
+  setFiles(target: PlaywrightTarget | string, paths: string[]): Promise<unknown>;
+  drag(from: PlaywrightTarget | string, to: PlaywrightTarget | string): Promise<unknown>;
   wait(
     condition: WaitCondition,
     expect?: string,
     timeoutMs?: number,
-    target?: FlowTarget | string,
+    target?: PlaywrightTarget | string,
   ): Promise<unknown>;
-  read(target: FlowTarget | string, as?: string): Promise<string>;
-  readAttr?(target: FlowTarget | string, name?: string): Promise<string | null>;
-  isVisible?(target: FlowTarget | string): Promise<boolean>;
+  read(target: PlaywrightTarget | string, as?: string): Promise<string>;
+  readAttr?(target: PlaywrightTarget | string, name?: string): Promise<string | null>;
+  isVisible?(target: PlaywrightTarget | string): Promise<boolean>;
+  count?(target: PlaywrightTarget | string): Promise<number>;
+  elementState?(target: PlaywrightTarget | string): Promise<PlaywrightElementState | null>;
   evaluate?<T = unknown>(expression: string): Promise<T>;
-  screenshot?(target?: FlowTarget | string): Promise<{ path: string }>;
+  screenshot?(target?: PlaywrightTarget | string): Promise<{ path: string }>;
+}
+
+export interface PlaywrightPageOptions {
+  isAborted?: () => boolean;
 }
 
 export interface PlaywrightLocator {
-  readonly __ensembleTarget: FlowTarget;
+  readonly __ensembleTarget: PlaywrightTarget;
+  locator(selector: string): PlaywrightLocator;
+  filter(options: { hasText?: string; hasNotText?: string; visible?: boolean }): PlaywrightLocator;
   first(): PlaywrightLocator;
   last(): PlaywrightLocator;
   nth(index: number): PlaywrightLocator;
   click(): Promise<void>;
+  dblclick(): Promise<void>;
   fill(value: string): Promise<void>;
+  clear(): Promise<void>;
   type(value: string): Promise<void>;
   pressSequentially(value: string): Promise<void>;
   selectOption(option: string | { label?: string; value?: string }): Promise<void>;
@@ -64,13 +90,21 @@ export interface PlaywrightLocator {
   dragTo(target: PlaywrightLocator): Promise<void>;
   scrollIntoViewIfNeeded(): Promise<void>;
   press(key: string): Promise<void>;
-  waitFor(options?: { state?: "visible" | "hidden" | "attached" | "detached"; timeout?: number }): Promise<void>;
+  waitFor(options?: {
+    state?: "visible" | "hidden" | "attached" | "detached";
+    timeout?: number;
+  }): Promise<void>;
   textContent(): Promise<string>;
   innerText(): Promise<string>;
   inputValue(): Promise<string>;
   getAttribute(name: string): Promise<string | null>;
+  count(): Promise<number>;
   isVisible(): Promise<boolean>;
   isHidden(): Promise<boolean>;
+  isEnabled(): Promise<boolean>;
+  isDisabled(): Promise<boolean>;
+  isChecked(): Promise<boolean>;
+  isEditable(): Promise<boolean>;
   screenshot(): Promise<{ path: string }>;
 }
 
@@ -89,18 +123,29 @@ export interface PlaywrightPage {
   getByPlaceholder(text: string, options?: { exact?: boolean }): PlaywrightLocator;
   getByTestId(testId: string): PlaywrightLocator;
   click(selector: string): Promise<void>;
+  dblclick(selector: string): Promise<void>;
   fill(selector: string, value: string): Promise<void>;
   hover(selector: string): Promise<void>;
   check(selector: string): Promise<void>;
   uncheck(selector: string): Promise<void>;
-  selectOption(selector: string, option: string | { label?: string; value?: string }): Promise<void>;
+  selectOption(
+    selector: string,
+    option: string | { label?: string; value?: string },
+  ): Promise<void>;
   press(selector: string, key: string): Promise<void>;
   keyboard: { press(key: string): Promise<void> };
   mouse: { wheel(deltaX: number, deltaY: number): Promise<void> };
-  waitForSelector(selector: string, options?: { state?: "visible" | "hidden"; timeout?: number }): Promise<void>;
+  waitForSelector(
+    selector: string,
+    options?: { state?: "visible" | "hidden"; timeout?: number },
+  ): Promise<void>;
   waitForURL(pattern: string | RegExp, options?: { timeout?: number }): Promise<void>;
-  waitForLoadState(state?: "load" | "domcontentloaded" | "networkidle", options?: { timeout?: number }): Promise<void>;
+  waitForLoadState(
+    state?: "load" | "domcontentloaded" | "networkidle",
+    options?: { timeout?: number },
+  ): Promise<void>;
   waitForResponse(urlPart: string, options?: { timeout?: number }): Promise<void>;
+  waitForTimeout(ms: number): Promise<void>;
   evaluate<T = unknown>(fnOrExpr: string | ((...args: unknown[]) => T), arg?: unknown): Promise<T>;
   screenshot(): Promise<{ path: string }>;
 }
@@ -109,32 +154,78 @@ function escapeAttrSelector(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-function isLocator(value: unknown): value is PlaywrightLocator {
-  return Boolean(value && typeof value === "object" && "__ensembleTarget" in value);
-}
-
-function isPage(value: unknown): value is PlaywrightPage {
-  return Boolean(value && typeof value === "object" && "__ensemblePage" in value);
-}
-
-function matchPattern(actual: string, expected: string | RegExp, exact: boolean): boolean {
-  if (expected instanceof RegExp) return expected.test(actual);
-  return exact ? actual === expected : actual.includes(expected);
+function combineCssSelectors(parent: string, child: string): string {
+  const parents = parent
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const children = child
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parents.length === 0) return child.trim();
+  if (children.length === 0) return parent.trim();
+  const out: string[] = [];
+  for (const p of parents) {
+    for (const c of children) {
+      out.push(`${p} ${c}`);
+    }
+  }
+  return out.join(", ");
 }
 
 /** Builds a Playwright-compatible `page` object backed by Ensemble's guarded primitives. */
-export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage {
-  const makeLocator = (target: FlowTarget): PlaywrightLocator => {
+export function createPlaywrightPage(
+  backend: PlaywrightBackend,
+  pageOptions: PlaywrightPageOptions = {},
+): PlaywrightPage {
+  const readState = async (target: PlaywrightTarget): Promise<PlaywrightElementState> => {
+    if (!backend.elementState) {
+      throw new Error(
+        "当前运行环境不支持读取元素状态（isEnabled/isDisabled/isChecked/isEditable）",
+      );
+    }
+    const state = await backend.elementState(target);
+    if (!state) throw new Error("目标元素不存在，无法读取状态");
+    return state;
+  };
+
+  const makeLocator = (target: PlaywrightTarget): PlaywrightLocator => {
     const loc: PlaywrightLocator = {
       __ensembleTarget: target,
+      locator: (subSelector: string) => {
+        if (!target.selector || target.hasText || target.hasNotText || target.nth !== undefined) {
+          throw new Error(
+            "当前仅支持在纯 CSS locator 上链式调用 .locator(subSelector)；语义定位器或已过滤/索引的定位器请改用组合 CSS 选择器或 .filter({ hasText })",
+          );
+        }
+        return makeLocator({
+          ...target,
+          selector: combineCssSelectors(target.selector, subSelector),
+        });
+      },
+      filter: (options) =>
+        makeLocator({
+          ...target,
+          ...(options.hasText !== undefined ? { hasText: options.hasText } : {}),
+          ...(options.hasNotText !== undefined ? { hasNotText: options.hasNotText } : {}),
+          ...(options.visible !== undefined ? { visible: options.visible } : {}),
+        }),
       first: () => makeLocator({ ...target, nth: 0 }),
       last: () => makeLocator({ ...target, nth: -1 }),
       nth: (index: number) => makeLocator({ ...target, nth: index }),
       click: async () => {
         await backend.click(target);
       },
+      dblclick: async () => {
+        await backend.click(target);
+        await backend.click(target);
+      },
       fill: async (value: string) => {
         await backend.fill(target, value);
+      },
+      clear: async () => {
+        await backend.fill(target, "");
       },
       type: async (value: string) => {
         if (backend.type) await backend.type(target, value);
@@ -174,7 +265,8 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
         await backend.press(key);
       },
       waitFor: async (options = {}) => {
-        const state = options.state === "hidden" || options.state === "detached" ? "hidden" : "visible";
+        const state =
+          options.state === "hidden" || options.state === "detached" ? "hidden" : "visible";
         await backend.wait(state, undefined, options.timeout, target);
       },
       textContent: async () => backend.read(target),
@@ -187,6 +279,10 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
         if (!backend.readAttr) throw new Error("当前运行环境不支持 getAttribute");
         return backend.readAttr(target, name);
       },
+      count: async () => {
+        if (!backend.count) throw new Error("当前运行环境不支持 locator.count()");
+        return backend.count(target);
+      },
       isVisible: async () => {
         if (backend.isVisible) return backend.isVisible(target);
         try {
@@ -197,6 +293,10 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
         }
       },
       isHidden: async () => !(await loc.isVisible()),
+      isEnabled: async () => (await readState(target)).enabled,
+      isDisabled: async () => !(await readState(target)).enabled,
+      isChecked: async () => (await readState(target)).checked === true,
+      isEditable: async () => (await readState(target)).editable === true,
       screenshot: async () => {
         if (!backend.screenshot) throw new Error("当前运行环境不支持 screenshot");
         return backend.screenshot(target);
@@ -249,6 +349,10 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
     click: async (selector: string) => {
       await backend.click({ selector });
     },
+    dblclick: async (selector: string) => {
+      await backend.click({ selector });
+      await backend.click({ selector });
+    },
     fill: async (selector: string, value: string) => {
       await backend.fill({ selector }, value);
     },
@@ -290,6 +394,7 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
       }
       const deadline = Date.now() + (options.timeout ?? 5_000);
       while (Date.now() < deadline) {
+        if (pageOptions.isAborted?.()) throw new Error("脚本已超时，waitForURL 已中止");
         if (pattern.test(page.url())) return;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -301,6 +406,16 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
     },
     waitForResponse: async (urlPart: string, options = {}) => {
       await backend.wait("response", urlPart, options.timeout);
+    },
+    waitForTimeout: async (ms: number) => {
+      const duration = Math.max(0, Math.trunc(Number.isFinite(ms) ? ms : 0));
+      const deadline = Date.now() + duration;
+      while (Date.now() < deadline) {
+        if (pageOptions.isAborted?.()) throw new Error("脚本已超时，waitForTimeout 已中止");
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(100, Math.max(1, deadline - Date.now()))),
+        );
+      }
     },
     evaluate: async <T = unknown>(
       fnOrExpr: string | ((...args: unknown[]) => T),
@@ -319,133 +434,4 @@ export function createPlaywrightPage(backend: PlaywrightBackend): PlaywrightPage
     },
   };
   return page;
-}
-
-/**
- * Lightweight Playwright-compatible `expect(...)` supporting both async locator/page
- * assertions (`toBeVisible`, `toHaveText`, `toHaveURL`, …) and plain JS assertions.
- */
-export function createPlaywrightExpect() {
-  const buildMatchers = (actual: unknown, negated: boolean) => {
-    const assertCond = (passed: boolean, message: string): void => {
-      const ok = negated ? !passed : passed;
-      if (!ok) throw new Error(negated ? `期望不满足：${message}` : message);
-    };
-
-    return {
-      // --- async locator / page assertions ---
-      async toBeVisible(options?: { timeout?: number }): Promise<void> {
-        if (!isLocator(actual)) throw new Error("toBeVisible 只能用于 locator");
-        if (negated) {
-          await actual.waitFor({ state: "hidden", timeout: options?.timeout });
-        } else {
-          await actual.waitFor({ state: "visible", timeout: options?.timeout });
-        }
-      },
-      async toBeHidden(options?: { timeout?: number }): Promise<void> {
-        if (!isLocator(actual)) throw new Error("toBeHidden 只能用于 locator");
-        if (negated) {
-          await actual.waitFor({ state: "visible", timeout: options?.timeout });
-        } else {
-          await actual.waitFor({ state: "hidden", timeout: options?.timeout });
-        }
-      },
-      async toHaveText(expected: string | RegExp): Promise<void> {
-        if (!isLocator(actual)) throw new Error("toHaveText 只能用于 locator");
-        const text = (await actual.innerText()).trim();
-        assertCond(
-          matchPattern(text, expected, true),
-          `期望文本为 ${String(expected)}，实际为 ${JSON.stringify(text)}`,
-        );
-      },
-      async toContainText(expected: string | RegExp): Promise<void> {
-        if (!isLocator(actual)) throw new Error("toContainText 只能用于 locator");
-        const text = await actual.innerText();
-        assertCond(
-          matchPattern(text, expected, false),
-          `期望文本包含 ${String(expected)}，实际为 ${JSON.stringify(text)}`,
-        );
-      },
-      async toHaveValue(expected: string | RegExp): Promise<void> {
-        if (!isLocator(actual)) throw new Error("toHaveValue 只能用于 locator");
-        const value = await actual.inputValue();
-        assertCond(
-          matchPattern(value, expected, true),
-          `期望输入值为 ${String(expected)}，实际为 ${JSON.stringify(value)}`,
-        );
-      },
-      async toHaveAttribute(name: string, expected: string | RegExp): Promise<void> {
-        if (!isLocator(actual)) throw new Error("toHaveAttribute 只能用于 locator");
-        const value = await actual.getAttribute(name);
-        assertCond(
-          value !== null && matchPattern(value, expected, true),
-          `期望属性 ${name} 为 ${String(expected)}，实际为 ${JSON.stringify(value)}`,
-        );
-      },
-      async toHaveURL(expected: string | RegExp, options?: { timeout?: number }): Promise<void> {
-        if (!isPage(actual)) throw new Error("toHaveURL 只能用于 page");
-        if (!negated) {
-          await actual.waitForURL(expected, options);
-          return;
-        }
-        const current = actual.url();
-        assertCond(
-          matchPattern(current, expected, false),
-          `期望 URL 匹配 ${String(expected)}，实际为 ${JSON.stringify(current)}`,
-        );
-      },
-      async toHaveTitle(expected: string | RegExp): Promise<void> {
-        if (!isPage(actual)) throw new Error("toHaveTitle 只能用于 page");
-        const title = await actual.title();
-        assertCond(
-          matchPattern(title, expected, true),
-          `期望页面标题为 ${String(expected)}，实际为 ${JSON.stringify(title)}`,
-        );
-      },
-
-      // --- synchronous value assertions ---
-      toBe(expected: unknown): void {
-        assertCond(
-          Object.is(actual, expected),
-          `期望为 ${JSON.stringify(expected)}，实际为 ${JSON.stringify(actual)}`,
-        );
-      },
-      toEqual(expected: unknown): void {
-        assertCond(
-          JSON.stringify(actual) === JSON.stringify(expected),
-          `期望等于 ${JSON.stringify(expected)}，实际为 ${JSON.stringify(actual)}`,
-        );
-      },
-      toContain(expected: unknown): void {
-        const hit =
-          typeof actual === "string"
-            ? actual.includes(String(expected))
-            : Array.isArray(actual) && actual.includes(expected);
-        assertCond(hit, `期望包含 ${JSON.stringify(expected)}，实际为 ${JSON.stringify(actual)}`);
-      },
-      toBeTruthy(): void {
-        assertCond(Boolean(actual), `期望为真值，实际为 ${JSON.stringify(actual)}`);
-      },
-      toBeFalsy(): void {
-        assertCond(!actual, `期望为假值，实际为 ${JSON.stringify(actual)}`);
-      },
-      toMatch(pattern: string | RegExp): void {
-        const text = String(actual ?? "");
-        assertCond(
-          matchPattern(text, pattern, false),
-          `期望 ${JSON.stringify(text)} 匹配 ${String(pattern)}`,
-        );
-      },
-      toHaveLength(expected: number): void {
-        const len =
-          typeof actual === "string" || Array.isArray(actual) ? actual.length : undefined;
-        assertCond(len === expected, `期望长度为 ${expected}，实际为 ${String(len)}`);
-      },
-    };
-  };
-
-  return (actual: unknown) => ({
-    ...buildMatchers(actual, false),
-    not: buildMatchers(actual, true),
-  });
 }

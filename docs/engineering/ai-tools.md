@@ -2,7 +2,7 @@
 
 > MCP 端点上每个工具的档位、闸门、时限与返回形状。改工具前先读这张表；改完工具必须同步
 > 这张表——`tests/contracts/ai-tools-doc.test.ts` 会检查两边的工具集合完全一致，
-> `tests/contracts/tool-surface.test.ts` 检查命名与入参约定。描述文本的写法约束见 §5。
+> `tests/contracts/tool-surface.test.ts` 检查命名与入参约定。描述文本的写法约束见 §7。
 
 ## 0. 怎么读这张表
 
@@ -254,12 +254,31 @@ MCP 端点默认以 **渐进式模式（`toolDiscovery: "progressive"`）** 运�
 - `call_tool` 与直调复用同一条权限档位（`read/write/run/danger`）、参数校验、站点来源审批闸门、静音与审计脱敏管线。即使在渐进式模式下，直接以规范名调用业务工具同样兼容。
 - 需要由客户端对单个工具分别授权或展示全量列表时，可在设置页「AI 接入」切换为 **完整列表（`toolDiscovery: "full"`）**。
 
-## 5. 没有提供的能力
+## 5. Playwright 兼容边界
+
+`run_browser_script` 与流程 `script` 步骤提供的是**单标签页、受控权限边界内的 Playwright 常用 `page` / `expect` 子集**（映射到 Ensemble 自身 CDP 原语，继续受来源闸门、密码脱敏与超时预算约束），不是内嵌 `playwright-core`。
+
+### 支持的脚本能力（`run_browser_script` / `script` 步骤）
+
+- **导航与等待**：`page.goto` / `goBack` / `goForward` / `reload` / `url()` / `title()`、`waitForSelector` / `waitForURL` / `waitForLoadState("load" | "networkidle")` / `waitForResponse(urlPart)` / `waitForTimeout(ms)`。
+- **定位器**：`page.locator(css)`、`getByRole` / `getByLabel` / `getByText` / `getByPlaceholder` / `getByTestId`；支持纯 CSS 链式 `.locator(subCss)`、`.filter({ hasText, hasNotText, visible })`、`.first()` / `.last()` / `.nth(i)`。
+- **交互与读取**：`click` / `dblclick` / `fill` / `clear` / `type` / `pressSequentially` / `selectOption` / `hover` / `check` / `uncheck` / `setChecked` / `setInputFiles` / `dragTo` / `scrollIntoViewIfNeeded` / `press`、`page.keyboard.press`、`page.mouse.wheel`、`textContent` / `innerText` / `inputValue` / `getAttribute` / `count` / `isVisible` / `isHidden` / `isEnabled` / `isDisabled` / `isChecked` / `isEditable`、`page.evaluate(fn, arg)`、`screenshot`。
+- **Web-first 自动重试断言**：`expect(...)` 及 `.not` 均支持自动轮询重试的 `toBeVisible` / `toBeHidden` / `toHaveText` / `toContainText` / `toHaveValue` / `toHaveAttribute` / `toHaveCount` / `toBeChecked` / `toBeDisabled` / `toBeEnabled` / `toBeEditable` / `toHaveURL` / `toHaveTitle`，以及同步值断言（`toBe` / `toEqual` / `toContain` / `toBeTruthy` / `toBeFalsy` / `toMatch` / `toHaveLength`）。
+
+### 明确不支持的边界（不重造 `playwright-core`）
+
+- **测试框架语法与宿主 API**：不支持 `import` / `require` / `test()` / `test.describe()` / fixture / `process` / `fs`。
+- **复杂选择器引擎**：不支持 Playwright 专属引擎语法（`>>`、`text=...`、`xpath=...`、`:has-text(...)`），也不支持在语义定位器（如 `getByText`）后继续 `.locator(...)` 链式下钻。
+- **网络拦截与事件监听**：不支持 `page.route()`、`page.on("dialog" | "console" | "request" | "response")`、`waitForResponse(fn)` 返回 `Response` 对象。
+- **跨源 iframe 与多上下文**：不支持 `frameLocator()`、跨源 iframe（OOPIF）、`browser` / `context` / `context.newPage()` / `waitForEvent("popup")`。
+- **重度原生 Playwright 套件的推荐路径**：先在 Ensemble 里跑通并保存流程，再通过 `export_flow_playwright` 或流程页一键导出为标准 `@playwright/test` `.spec.ts` 文件交给外部 `npx playwright test` 运行（导出时 `login` 不落盘明文密码、`dialog` 与 `readConsole`/`readRequests` 以注释提示手动前置注册）。
+
+## 6. 没有提供的能力
 
 `docs/engineering/embedded-browser-capability-baseline.md` 列着与 Playwright 系工具面的
 对照，以及每一项当前是「有 / 部分 / 缺」。那份文档是需求基线，这里不重复维护同一份清单。
 
-## 6. 进上下文的文本都要省
+## 7. 进上下文的文本都要省
 
 工具描述与 `SERVER_INSTRUCTIONS` 会被拼进**每一个**会话的上下文，一次会话读一次、
 每个模型都要为它付 token。所以这里的写法有一条固定判据：

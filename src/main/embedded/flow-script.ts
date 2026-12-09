@@ -1,6 +1,11 @@
 import vm from "node:vm";
-import type { FlowTarget, WaitCondition } from "@shared/flows";
-import { createPlaywrightExpect, createPlaywrightPage } from "./playwright-page";
+import type { WaitCondition } from "@shared/flows";
+import {
+  createPlaywrightExpect,
+  createPlaywrightPage,
+  type PlaywrightElementState,
+  type PlaywrightTarget,
+} from "./playwright-page";
 
 /**
  * 流程 script 步骤的执行器：脚本在 `node:vm` 的新 context 里编排动作原语。
@@ -29,7 +34,7 @@ const FLOW_SCRIPT_LOG_CHARS = 500;
  * 脚本里的目标：完整的定位对象，或一个按 CSS selector 处理的字符串。
  * 与工具层「selector 兜底」的用法一致，写循环时短得多。
  */
-export type FlowScriptTarget = FlowTarget | string;
+export type FlowScriptTarget = PlaywrightTarget | string;
 
 /** 脚本能调用的动作原语。签名与对应的流程步骤一一对应，实现由 browser.ts 注入。 */
 export interface FlowScriptActions {
@@ -67,6 +72,8 @@ export interface FlowScriptActions {
   read(target: FlowScriptTarget, as?: string): Promise<string>;
   readAttr?(target: FlowScriptTarget, name?: string): Promise<string | null>;
   isVisible?(target: FlowScriptTarget): Promise<boolean>;
+  count?(target: FlowScriptTarget): Promise<number>;
+  elementState?(target: FlowScriptTarget): Promise<PlaywrightElementState | null>;
   evaluate?<T = unknown>(expression: string): Promise<T>;
   screenshot?(target?: FlowScriptTarget): Promise<{ path: string }>;
 }
@@ -145,6 +152,18 @@ export async function runFlowScript(input: FlowScriptInput): Promise<FlowScriptR
           ) => Promise<boolean>,
         }
       : {}),
+    ...(actions.count
+      ? {
+          count: guard("count", actions.count) as (target: FlowScriptTarget) => Promise<number>,
+        }
+      : {}),
+    ...(actions.elementState
+      ? {
+          elementState: guard("elementState", actions.elementState) as (
+            target: FlowScriptTarget,
+          ) => Promise<PlaywrightElementState | null>,
+        }
+      : {}),
     ...(actions.evaluate
       ? {
           evaluate: guard("evaluate", actions.evaluate) as <T = unknown>(
@@ -161,8 +180,11 @@ export async function runFlowScript(input: FlowScriptInput): Promise<FlowScriptR
       : {}),
   };
 
-  const page = createPlaywrightPage(guarded);
-  const expect = createPlaywrightExpect();
+  const page = createPlaywrightPage(guarded, { isAborted: () => aborted });
+  const expect = createPlaywrightExpect({
+    defaultTimeoutMs: Math.min(5_000, Math.max(200, Math.floor(input.budgetMs * 0.6))),
+    isAborted: () => aborted,
+  });
 
   const context = vm.createContext({
     // 无能力面的内置：脚本要用它们做计算与判断，但它们碰不到宿主资源。

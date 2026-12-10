@@ -15,6 +15,7 @@
     />
     <meta property="og:type" content="website" />
     <link rel="icon" href="./assets/icon.png" />
+    <link rel="stylesheet" href="./demo.css" />
     <style>
       :root {
         color-scheme: dark;
@@ -870,21 +871,7 @@
             Firefox. Local, no account.
           </p>
 
-          <figure class="shot">
-            <img
-              src="./screenshots/browser.png"
-              alt="工作台：第一行是身份条与页面标签，下面是当前页面"
-              data-zh-src="./screenshots/browser.png"
-              data-en-src="./screenshots/browser-en.png"
-            />
-            <figcaption data-zh>
-              窗口第一行就是身份：点账号直接进到已登录的页面，其余身份在后台保持在线。
-            </figcaption>
-            <figcaption data-en>
-              The first row of the window is the identity bar: a click lands on its signed-in page,
-              and the other identities stay online behind it.
-            </figcaption>
-          </figure>
+          <div class="demo-shell" id="ensemble-demo" aria-label="Ensemble interactive preview"></div>
         </div>
       </section>
 
@@ -1116,6 +1103,20 @@
           </div>
 
           <div class="gallery">
+            <figure>
+              <img
+                src="./screenshots/browser.png"
+                alt="工作台实拍：第一行是身份条与页面标签，下面是当前页面"
+                data-zh-src="./screenshots/browser.png"
+                data-en-src="./screenshots/browser-en.png"
+              />
+              <figcaption data-zh>真实工作台界面：顶部第一行是身份条与页面标签，其余身份在后台保持在线。</figcaption>
+              <figcaption data-en>
+                Real workbench UI: the identity bar and page tabs share the first row while other
+                identities stay online in the background.
+              </figcaption>
+            </figure>
+
             <figure>
               <img
                 src="./screenshots/identities.png"
@@ -1383,10 +1384,17 @@ export_flow_playwright <span class="com">→ export standalone .spec.ts for CI</
           button.addEventListener("click", () => apply(button.dataset.setLang));
         }
 
-        // Follow the browser language on first visit; the toggle then wins.
-        const preferred = (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
+        // Respect explicit ?lang=zh|en query param first (used by automated preview/recording).
+        const queryLang = new URLSearchParams(window.location.search).get("lang");
+        const preferred =
+          queryLang === "zh" || queryLang === "en"
+            ? queryLang
+            : (navigator.language || "zh").toLowerCase().startsWith("zh")
+              ? "zh"
+              : "en";
         apply(preferred);
       })();
     </script>
+    <script src="./demo.js"></script>
   </body>
 </html>

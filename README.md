@@ -14,7 +14,7 @@ AI 通过 MCP 驱动这些页面，你随时看得见、随时接手。
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 
 <p align="center">
-  <img src="docs/screenshots/browser.png" alt="工作台：第一行是身份条与页面标签，舞台上是一个已登录的页面" width="900" />
+  <img src="docs/screenshots/hero-demo.gif" alt="同台演示：一键同台切身份、拆出独立窗口并排对照、渐进式 MCP 驱动并导出 Playwright .spec.ts" width="900" />
 </p>
 
 ## 为什么
@@ -42,6 +42,10 @@ Ensemble 把每个身份变成一套独立的登录数据：账号一键进站�
 | **站点** | 被测系统的地址和登录方式 |
 | **身份** | 一套独立的登录数据，有自己的浏览器 Profile；窗口第一行就是身份条 |
 | **账号** | 你在某个站点里的一个用户，点一下就开出已登录的页面 |
+
+<p align="center">
+  <img src="docs/screenshots/browser.png" alt="工作台实拍：第一行是身份条与页面标签，舞台上是一个已登录的页面" width="900" />
+</p>
 
 <p align="center">
   <img src="docs/screenshots/identities.png" alt="账号面板：左栏是站点与身份，右栏是选中站点的账号表格" width="440" />

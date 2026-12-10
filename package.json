@@ -36,6 +36,7 @@
     "verify": "node scripts/verify.mjs",
     "icon": "node scripts/make-icon.mjs",
     "diagrams": "node scripts/make-diagrams.mjs",
+    "demo:record": "node scripts/record-hero-demo.mjs",
     "screenshots": "node scripts/capture-screenshots.mjs",
     "site": "node scripts/preview-site.mjs",
     "e2e:embedded": "node scripts/e2e-embedded.mjs",

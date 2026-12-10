@@ -15,7 +15,7 @@ fill, screenshot — while you watch and take over any time.
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 
 <p align="center">
-  <img src="docs/screenshots/browser-en.png" alt="Workbench: the identity bar and page tabs on the first row, a signed-in page filling the stage" width="900" />
+  <img src="docs/screenshots/hero-demo-en.gif" alt="Ensemble demo: switch signed-in identities in one click, pop out side-by-side windows, and drive pages with Progressive MCP & Playwright export" width="900" />
 </p>
 
 ## Why
@@ -46,6 +46,10 @@ another Ensemble window.
 | **Site** | The address and login recipe of the system under test |
 | **Identity** | One set of sign-in data with its own browser profile; the window's first row is the identity bar |
 | **Account** | Your user on a site; one click opens its signed-in page |
+
+<p align="center">
+  <img src="docs/screenshots/browser-en.png" alt="Real workbench UI: the identity bar and page tabs on the first row, a signed-in page filling the stage" width="900" />
+</p>
 
 <p align="center">
   <img src="docs/screenshots/identities-en.png" alt="Accounts panel: sites and identities on the left, the selected site's account table on the right" width="440" />

@@ -261,8 +261,51 @@ function focusActiveViewImpl(host: TabLifecycleHost): void {
 
 export function closeActiveTabImpl(host: TabLifecycleHost): boolean {
   if (!host.store.activeTabId) return false;
-  closeTabImpl(host, host.store.activeTabId);
+  void closeTabKeepingInstanceImpl(host, host.store.activeTabId).catch(() => undefined);
   return true;
+}
+
+/**
+ * Closes a page from the tab strip without tearing down its identity when it is
+ * the last page in that instance: replaces a loaded page with a fresh blank tab
+ * in the same slot/order, and keeps an already-blank sole tab in place.
+ */
+export async function closeTabKeepingInstanceImpl(
+  host: TabLifecycleHost,
+  tabId: string,
+): Promise<EmbeddedState> {
+  const { store } = host;
+  const tab = host.findTab(tabId);
+  if (!tab) return host.state();
+  const siblings = host.instanceTabs(tab.instanceId).filter((item) => item.id !== tabId);
+  if (siblings.length > 0) return closeTabImpl(host, tabId);
+  if (isBlankTab(tab)) return host.state();
+  const originalIndex = store.tabs.indexOf(tab);
+  const wasActiveWindow = store.activeTabId === tabId;
+  const previousActiveTabId = store.activeTabId;
+  const replacement = await createTabImpl(host, {
+    instanceId: tab.instanceId,
+    label: tab.label,
+    ...(tab.color ? { color: tab.color } : {}),
+    ...(tab.viewId ? { viewId: tab.viewId } : {}),
+    origin: tab.origin,
+  });
+  const createdIndex = store.tabs.findIndex((item) => item.id === replacement.id);
+  if (createdIndex >= 0 && originalIndex >= 0 && createdIndex !== originalIndex) {
+    const [moved] = store.tabs.splice(createdIndex, 1);
+    if (moved) store.tabs.splice(originalIndex, 0, moved);
+  }
+  const nextState = closeTabImpl(host, tabId);
+  if (wasActiveWindow) {
+    return activateImpl(host, replacement.id);
+  }
+  if (previousActiveTabId && host.findTab(previousActiveTabId)) {
+    store.activeTabId = previousActiveTabId;
+    host.applyLayout();
+    host.emitState();
+    return host.state();
+  }
+  return nextState;
 }
 
 export function closeTabImpl(host: TabLifecycleHost, tabId: string): EmbeddedState {

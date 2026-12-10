@@ -362,7 +362,11 @@ export function registerEmbeddedIpc(ctx: AppContext, workspace: WorkspaceService
     return ctx.approvalPayload;
   });
 
-  handle(IPC.embeddedClose, (tabId: string) => ensureEmbeddedBrowser().closeTab(String(tabId)));
+  handle(IPC.embeddedClose, (tabId: string, options?: { keepInstance?: boolean }) =>
+    options?.keepInstance
+      ? ensureEmbeddedBrowser().closeTabKeepingInstance(String(tabId))
+      : ensureEmbeddedBrowser().closeTab(String(tabId)),
+  );
   /**
    * Activating a page means "show me this page".
    *

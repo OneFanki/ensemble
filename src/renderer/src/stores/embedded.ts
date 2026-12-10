@@ -250,8 +250,8 @@ export const useEmbeddedStore = defineStore("embedded", () => {
     );
   }
 
-  async function closeTab(tabId: string): Promise<void> {
-    state.value = await window.ensemble.closeEmbeddedTab(tabId);
+  async function closeTab(tabId: string, options?: { keepInstance?: boolean }): Promise<void> {
+    state.value = await window.ensemble.closeEmbeddedTab(tabId, options);
   }
 
   /**

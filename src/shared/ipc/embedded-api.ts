@@ -113,7 +113,7 @@ export interface EmbeddedIpcApi {
   onPendingLoginsChanged(listener: (list: LoginCaptureNotice[]) => void): () => void;
   /** Forgets a pending capture the user declined to save. */
   dismissLoginCapture(token: string): Promise<void>;
-  closeEmbeddedTab(tabId: string): Promise<EmbeddedState>;
+  closeEmbeddedTab(tabId: string, options?: { keepInstance?: boolean }): Promise<EmbeddedState>;
   activateEmbeddedTab(tabId: string): Promise<EmbeddedState>;
   navigateEmbeddedTab(tabId: string, url: string): Promise<EmbeddedTab>;
   embeddedBack(tabId: string): Promise<void>;

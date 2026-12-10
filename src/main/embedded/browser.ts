@@ -332,6 +332,10 @@ export class EmbeddedBrowser {
     return lifecycleMod.closeTabImpl(this.adapters.lifecycleHost(), tabId);
   }
 
+  async closeTabKeepingInstance(tabId: string): Promise<EmbeddedState> {
+    return lifecycleMod.closeTabKeepingInstanceImpl(this.adapters.lifecycleHost(), tabId);
+  }
+
   async openInInstance(instanceId: string): Promise<EmbeddedState> {
     return lifecycleMod.openInInstanceImpl(this.adapters.lifecycleHost(), instanceId);
   }

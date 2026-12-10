@@ -173,7 +173,7 @@ function onWindowPageMouseDown(event: MouseEvent): void {
 function onWindowPageAuxClick(page: EmbeddedTab, event: MouseEvent): void {
   if (event.button !== 1) return;
   event.preventDefault();
-  store.closeTab(page.id);
+  store.closeTab(page.id, { keepInstance: true });
 }
 
 /**
@@ -302,9 +302,9 @@ const strip = useHorizontalStrip();
               tabindex="0"
               :aria-label="t('app.browserCloseTab')"
               :data-close-tab="page.id"
-              @click.stop="store.closeTab(page.id)"
-              @keydown.enter.stop="store.closeTab(page.id)"
-              @keydown.space.prevent.stop="store.closeTab(page.id)"
+              @click.stop="store.closeTab(page.id, { keepInstance: true })"
+              @keydown.enter.stop="store.closeTab(page.id, { keepInstance: true })"
+              @keydown.space.prevent.stop="store.closeTab(page.id, { keepInstance: true })"
             >
               <X :size="10" />
             </span>

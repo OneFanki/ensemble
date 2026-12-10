@@ -74,7 +74,7 @@ async function duplicateTab(): Promise<void> {
 async function closeTab(): Promise<void> {
   const page = tabMenu.value?.page;
   close();
-  if (page) await store.closeTab(page.id);
+  if (page) await store.closeTab(page.id, { keepInstance: true });
 }
 
 async function closeOtherTabs(): Promise<void> {

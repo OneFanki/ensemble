@@ -5,14 +5,16 @@
 
 - 准备发版时，把 `package.json` 的 `version` 改掉，并在本文件顶部加一节 `## [x.y.z] - YYYY-MM-DD`；`scripts/release-notes.mjs` 会按版本号抽出这一节当作 Release 正文。
 
-## [未发布]
+## [2.5.0] - 2026-12-13
 
-流程的动作从 10 种扩到 29 种，覆盖浏览器里所有已经封装的页面操作；流程编辑器的动作选择改为可搜索的分组列表，步骤多时能搜到某一步；AI 会把走通的步骤主动整理成可复用的流程；顺带修掉三处流程编辑器的小毛病、一处「导航到当前地址时后续步骤打在旧页面上」的缺陷，以及一处「填写偶发报告成功但页面没变」的输入丢失。
+流程动作补齐到 29 种并支持可搜索分组选择与步骤搜索；新增渐进式 MCP 工具发现以大幅节省模型上下文；新增 Playwright 兼容脚本门面（`run_browser_script` 与流程 `script` 步骤，含自动重试断言）及流程一键导出标准 `.spec.ts`；性能监视器升级为可勾选的左列表右曲线布局并支持展开查看线程级占用；同时补齐主窗口沙箱隔离与多项交互、采样及启动稳定性修复。
 
 ### 中文
 
 #### 新增
 
+- **渐进式 MCP 工具发现（Progressive MCP）。** MCP 端点默认仅对外广播 `describe_tools` 与 `call_tool` 两个入口工具，AI 按需拉取指定工具说明与参数定义后再委派调用，避免会话启动时为 70+ 个完整 Schema 消耗大量上下文；直接按规范名调用业务工具照常兼容，需要按单工具授权或展示全量列表时，可在设置页「AI 接入」切回「完整列表」。
+- **Playwright 兼容脚本工具与流程一键导出 `.spec.ts`。** 新增 `run_browser_script` 工具，流程 `script` 步骤同步接入 Playwright 风格的 `page` 与 `expect` 门面，支持 `getByRole` / `getByLabel` / `getByText` / `getByPlaceholder` / `getByTestId`、`.filter()`、`.first()` / `.last()` / `.nth()` 等定位器，以及 Web-first 自动重试断言（`toBeVisible`、`toHaveText`、`toHaveValue`、`toHaveURL` 等），一次调用串联多步交互与验证；新增 `export_flow_playwright` 工具及流程详情栏一键导出按钮，可将流程导出为标准 `@playwright/test` `.spec.ts` 文件，登录凭据与敏感参数自动转为环境变量，不落盘明文。
 - **流程动作补齐到 29 种。** 之前只能表达打开地址、填写、点击、选择、按键、登录、等待、读取，其余操作只能写成「原始 CDP」或脚本——可读性最差的两条路。现在按用途分成六组：导航（打开 / 后退 / 前进 / 刷新）、交互（点击 / 填写 / 逐字输入 / 选择 / 按键 / 悬停 / 滚动 / 勾选 / 拖拽 / 上传文件 / 应答弹窗）、读取（文字 / 属性 / 控制台 / 接口请求 / 页面快照 / 截图 / 页面内表达式）、编排（等待 / 登录 / 脚本）、环境（固定分辨率 / 设备模拟 / 时区与离线）、以及仍保留的原始 CDP。按键支持组合键（`Control+a`、`Control+Shift+s`）。
 - **动作选择器可搜索、按组排列**，每个动作同时显示中文名与动作名。
 - **步骤搜索**：编辑器和详情页都能按关键词找步骤，命中行描边、其余淡化（不隐藏，保住上下文），显示「第 n / m 个」，回车跳下一个、Shift+回车跳上一个。
@@ -20,18 +22,23 @@
 - **AI 会主动把走通的步骤存成流程。** 同一串操作在多个页面或账号上跑过、或预期还要再跑时，它会自己整理成一条带参数的流程并存下来，不必每次都要求它存；保存前先查已有流程，能覆盖就更新而不是再存一份近似的。
 - **AI 会收拾自己开的临时页面。** 为了看一眼而开的标签页，用完就关，不再把标签条塞满；后续还要接着用的页面仍然保留。
 - **登录后点一下就把站点和账号都存好了。** 以前点「保存」还要在一张已经填好所有字段的表单上再点一次；现在站点按域名自动建、账号按刚登录的用户名自动建，需要改的字段事后在账号里改。
+- **性能监视器能看见主线程之外的线程了。** 之前只有一条「CPU」，而它只算渲染主线程——一个 worker 跑满的页面读出来和完全空闲一样。现在多两条：**其他线程 CPU**（同一渲染进程内的 worker、光栅、合成，由进程总耗时减主线程耗时得出）与**脚本执行**；另加**样式重算耗时**、**布局耗时**，与原有的每秒次数配对读：次数多而耗时低是便宜的重排，次数少而耗时高是单次昂贵的大重排。这些计数器来自同一次采样，开销不变。
+- **性能面板改成左列表 + 右曲线，可以自己勾选看哪几条。** 之前是一堆曲线上下堆着，每条的数字挂在图上，读起来像「上面那个数字属于下面那条线」。现在左列是勾选框、名称、当前值，右列是曲线，两侧行高一致所以第 n 个名字必然对上第 n 条曲线；数字列固定宽度右对齐，竖着看就是一列整齐的数。峰值不单独占一列——曲线本身就是峰值，右轴刻度也标着它，多一列数字只会把名字挤窄。勾选状态会记住，下次打开还是你选的那几条。
+- **每一行之间有一条分割线，数值和曲线同色。** 分割线正好是上一行的 0 轴和下一行的 100% 轴，所以每行只标上界与中点就够了，相邻两行不会再各标一个 0%/100% 挤在同一条线两侧。数字取它自己那条线的颜色，哪条曲线高了、当前多少，不用再读名字对号。
+- **能展开看每条线程的占用了。** 固定指标下面多一个「线程明细」分组，展开才开始采集——它要真的录一段 trace，比读计数器贵得多。展开后按渲染 / Worker / GPU / 浏览器分组平铺，每行有独立曲线；页面起了几个 worker 就显示几行，始终可见不用勾选。线程会按占用排序，与页面无关的固定开销（GPU 垂直同步几乎每窗都满）排到后面并淡化。AI 侧对应新工具 `read_browser_threads`。
 
 #### 修复
 
+- **关闭最后一个标签页时保留当前身份并退回空白新标签页。** 关掉某个身份下的最后一页不再顺手结束整个身份，而是原地落回空白新标签页。
+- **主窗口与悬浮窗启用 `sandbox` 隔离。** 收紧管理台窗口与悬浮窗的渲染进程沙箱边界。
+- **身份条的休眠标识改用雪花图标**，与 AI 活动状态点在形态上区分开。
+- **悬停提示不再残留。** 修复 `v-tooltip` 在目标元素卸载、点击聚焦或切换窗口后浮层仍停留在界面上的问题。
+- **线程级性能采样多处计算与生命周期修复。** 修正多 Worker 线程被错误合并、跨进程样本混算、嵌套切片重复计费以及停止采样后的会话泄漏。
 - **三个步骤按钮的提示都写着「添加步骤」。** 两个移动按钮的名称传错了，图标还是把「向右」旋转成「向上」得来的；现在它们分别叫「上移」「下移」，首行不能再上移、末行不能再下移。
 - **等待条件下拉少了两个选项。** 界面里只有 6 种，实际支持 8 种——「等加载完成」和「等接口返回」选不到，后者还缺状态码输入框。
 - **导航到当前地址时，后续步骤打在即将被替换的页面上。** 流程第一步通常是打开站点首页，而运行的页面往往已经在这个地址上；此时「地址对上了」在导航发生前就成立，于是等待立即通过、填写落在旧文档里，新文档加载完内容又回到初始值，表现是「填了没生效」。现在用文档自身的创建时间区分新旧文档。
 - **填写偶发「报告成功、页面没变」。** 浏览器偶尔会把那一次文本提交丢掉，而命令本身不报错——同一个流程连跑几次，会有一两次读到旧值。现在写完会回读字段确认，对不上就换一条输入路径重试，仍不行则明确报错，不再把没写进去的结果当成成功。
 - **内置浏览器里登录 Google 会被判为「可能不安全」。** 页面加载前补上了 Electron 裁掉的三个 Chromium 内置对象（`chrome.csi` / `chrome.loadTimes` / `chrome.app`），手动登录不再被拒。
-- **性能监视器能看见主线程之外的线程了。** 之前只有一条「CPU」，而它只算渲染主线程——一个 worker 跑满的页面读出来和完全空闲一样。现在多两条：**其他线程 CPU**（同一渲染进程内的 worker、光栅、合成，由进程总耗时减主线程耗时得出）与**脚本执行**；另加**样式重算耗时**、**布局耗时**，与原有的每秒次数配对读：次数多而耗时低是便宜的重排，次数少而耗时高是单次昂贵的大重排。这些计数器来自同一次采样，开销不变。
-- **性能面板改成左列表 + 右曲线，可以自己勾选看哪几条。** 之前是一堆曲线上下堆着，每条的数字挂在图上，读起来像「上面那个数字属于下面那条线」。现在左列是勾选框、名称、当前值，右列是曲线，两侧行高一致所以第 n 个名字必然对上第 n 条曲线；数字列固定宽度右对齐，竖着看就是一列整齐的数。峰值不单独占一列——曲线本身就是峰值，右轴刻度也标着它，多一列数字只会把名字挤窄。勾选状态会记住，下次打开还是你选的那几条。
-- **每一行之间有一条分割线，数值和曲线同色。** 分割线正好是上一行的 0 轴和下一行的 100% 轴，所以每行只标上界与中点就够了，相邻两行不会再各标一个 0%/100% 挤在同一条线两侧。数字取它自己那条线的颜色，哪条曲线高了、当前多少，不用再读名字对号。
-- **能展开看每条线程的占用了。** 固定指标下面多一个「线程明细」分组，展开才开始采集——它要真的录一段 trace，比读计数器贵得多。展开后按渲染 / Worker / GPU / 浏览器分组平铺，每行有独立曲线；页面起了几个 worker 就显示几行，始终可见不用勾选。线程会按占用排序，与页面无关的固定开销（GPU 垂直同步几乎每窗都满）排到后面并淡化。AI 侧对应新工具 `read_browser_threads`。
 - **线程名太长时不再把数值挤出左列。** 未映射的 Chromium 内部线程名（`Chrome_ChildIOThread`、`Window owner thread`）比别人长一截，会把这一行的百分比顶到右侧曲线上，两个数字叠在一起。现在名字放不下时省略，完整名字放在悬停提示里。
 - **启动后不再是一扇空窗口。** 之前如果上一个实例还占着 MCP 端口，新窗口里的空白页要等端口重试走完（约九秒）才出现；现在建页不等端口。挂载失败时也不会再留下一条永远转圈的空标签，那种残留还会让「启动时补一个空白页」以为已经有页面而跳过。
 
@@ -39,6 +46,8 @@
 
 #### Added
 
+- **Progressive MCP tool discovery.** The MCP endpoint now defaults to advertising just two compact entry tools — `describe_tools` and `call_tool` — so AI clients fetch full schemas on demand instead of paying thousands of tokens upfront for 70+ tools. Direct calls by canonical tool name remain compatible, and Settings → AI Access can switch back to the full tool list when per-tool client approval is needed.
+- **Playwright-compatible scripting and one-click `.spec.ts` flow export.** Added `run_browser_script` and brought a Playwright-style `page` and `expect` facade to both `run_browser_script` and flow `script` steps — covering `getByRole` / `getByLabel` / `getByText` / `getByPlaceholder` / `getByTestId`, `.filter()`, `.first()` / `.last()` / `.nth()`, and auto-retrying web-first assertions (`toBeVisible`, `toHaveText`, `toHaveValue`, `toHaveURL`, and more). Added `export_flow_playwright` and an export button in the flow detail pane to generate standard `@playwright/test` `.spec.ts` files, converting login credentials and sensitive parameters to environment variables with no plaintext secrets on disk.
 - **Flows now have 29 actions**, covering every wrapped page operation: navigation (navigate / back / forward / reload), interaction (click / fill / type / select / press / hover / scroll / check / drag / upload / answer dialog), reading (text / attribute / console / requests / snapshot / screenshot / in-page expression), orchestration (wait / sign in / script), environment (fixed viewport / device / timezone and offline), plus the raw CDP escape hatch. Key presses accept chords such as `Control+a`.
 - **A searchable, grouped action picker**, showing each action's name and its identifier.
 - **Step search** in both the editor and the detail pane: hits are outlined and the rest dimmed rather than hidden, with a match counter and Enter / Shift+Enter to walk them.
@@ -46,18 +55,23 @@
 - **The AI now saves sequences it worked out as flows on its own.** When the same steps have run against more than one page or account, or are expected to run again, it writes them down as a parameterized flow instead of repeating them by hand next time — checking existing flows first so it updates rather than saving a near-duplicate.
 - **The AI cleans up tabs it opened for a quick look.** A page opened only to check something is closed once it is done, instead of filling the tab strip; pages later steps still need are kept.
 - **One click after signing in now saves both the site and the account.** Saving used to open a form whose every field was already filled; the site is created from the host and the account from the username just used, and anything worth changing can be edited afterwards from the account.
+- **The performance monitor now shows what runs off the main thread.** There was only one "CPU" line and it covered the renderer's main thread alone — a page with a saturated worker read the same as an idle one. Two lines are new: **other threads CPU** (workers, raster, compositor in the same renderer process, derived as process time minus main-thread time) and **script execution**; plus **style recalc time** and **layout time**, which pair with the existing per-second counts: many cheap recalcs read differently from one expensive one. All of it comes from the same sample, so the cost is unchanged.
+- **The performance panel is now a list on the left and curves on the right, with per-row ticks.** It used to stack every chart vertically with its numbers on top of it, so a value read as belonging to the chart below. The left column carries the tick, name and current value; the right column carries the curve; both share one row height, so the nth name always lines up with the nth curve. The number column is fixed-width and right-aligned, which makes it a column of digits you can scan. There is no separate peak column: the curve is the peak, the right axis labels it, and a second number only squeezed the names. The ticks are remembered across restarts.
+- **Rows are divided by rule lines, and each value wears its curve's colour.** A rule line is both the previous row's zero and the next row's 100%, so labelling the top and midpoint is enough per row — adjacent rows no longer print a 0% and a 100% on either side of the same line. The number takes its own curve's colour, so which line is high and by how much no longer requires reading the names.
+- **Per-thread occupancy, behind a group you expand.** Under the fixed metrics there is a "Threads" group; expanding it starts the tracer — it records an actual trace, two orders of magnitude more expensive than reading counters. Rows are grouped by renderer / Worker / GPU / browser, each with its own curve, and they are always visible rather than ticked. Threads are sorted by occupancy; fixed-cost threads unrelated to the page (GPU vsync sits near 100% every window) go to the bottom, dimmed. The matching AI tool is `read_browser_threads`.
 
 #### Fixed
 
+- **Closing the last tab keeps its identity and returns to a blank new tab.** Closing the final page under an identity no longer tears down the identity itself.
+- **Enabled `sandbox` isolation on the main window and popout window** to tighten renderer process boundaries.
+- **The account rail's sleep indicator now uses a snowflake icon**, visually distinct from the AI activity dot.
+- **Tooltips no longer linger on screen.** Fixed `v-tooltip` staying visible after its target element unmounts, receives click focus, or the window loses focus.
+- **Per-thread performance tracing accuracy and cleanup fixes.** Fixed multiple Worker threads being merged together, cross-process sample mixing, double-counting nested trace slices, and session leaks after stopping a trace.
 - **All three step buttons announced themselves as "Add step".** The two move buttons had the wrong label and used a rotated right arrow; they are now "Move up" / "Move down" and disable at the ends.
 - **The wait-condition list was missing two entries** — "wait for load" and "wait for a response" could not be chosen, and the latter had no status-code field.
 - **Navigating to the address a page was already on let the following steps run against the page being replaced.** The arrival check became true before the navigation started, so a wait passed instantly and a fill landed in the old document, which was then replaced — "I filled it and nothing happened". Arrival is now decided by the document's own creation time.
 - **A fill could report success while the page kept its old value.** The browser occasionally drops the text commit itself without reporting an error — running the same flow a few times, one or two runs read back the old value. A fill now reads the field back, retries over a second input path when the value did not change, and reports a clear failure instead of silently claiming success.
 - **Signing in to Google from the built-in browser was flagged as "this browser or app may not be secure".** Three Chromium built-ins that Electron drops (`chrome.csi` / `chrome.loadTimes` / `chrome.app`) are now restored before the page's own scripts run, and manual sign-in works.
-- **The performance monitor now shows what runs off the main thread.** There was only one "CPU" line and it covered the renderer's main thread alone — a page with a saturated worker read the same as an idle one. Two lines are new: **other threads CPU** (workers, raster, compositor in the same renderer process, derived as process time minus main-thread time) and **script execution**; plus **style recalc time** and **layout time**, which pair with the existing per-second counts: many cheap recalcs read differently from one expensive one. All of it comes from the same sample, so the cost is unchanged.
-- **The performance panel is now a list on the left and curves on the right, with per-row ticks.** It used to stack every chart vertically with its numbers on top of it, so a value read as belonging to the chart below. The left column carries the tick, name and current value; the right column carries the curve; both share one row height, so the nth name always lines up with the nth curve. The number column is fixed-width and right-aligned, which makes it a column of digits you can scan. There is no separate peak column: the curve is the peak, the right axis labels it, and a second number only squeezed the names. The ticks are remembered across restarts.
-- **Rows are divided by rule lines, and each value wears its curve's colour.** A rule line is both the previous row's zero and the next row's 100%, so labelling the top and midpoint is enough per row — adjacent rows no longer print a 0% and a 100% on either side of the same line. The number takes its own curve's colour, so which line is high and by how much no longer requires reading the names.
-- **Per-thread occupancy, behind a group you expand.** Under the fixed metrics there is a "Threads" group; expanding it starts the tracer — it records an actual trace, two orders of magnitude more expensive than reading counters. Rows are grouped by renderer / Worker / GPU / browser, each with its own curve, and they are always visible rather than ticked. Threads are sorted by occupancy; fixed-cost threads unrelated to the page (GPU vsync sits near 100% every window) go to the bottom, dimmed. The matching AI tool is `read_browser_threads`.
 - **Long thread names no longer push the value out of its column.** Unmapped Chromium-internal names (`Chrome_ChildIOThread`, `Window owner thread`) are wider than the rest and used to shove the percentage over the curve area, where it sat on top of the axis labels. A name that does not fit is now ellipsised, with the full text in its tooltip.
 - **The app no longer opens onto an empty window.** When a previous instance still held the MCP port, the starter page waited out the port retry ladder — about nine seconds — before it appeared; creating the page no longer waits on the port. A failed mount also no longer leaves behind a blank tab that spins forever, a leftover that could convince the starter-page logic there was already something open.
 

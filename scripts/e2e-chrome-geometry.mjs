@@ -445,10 +445,18 @@ try {
     button.click();
     await new Promise((r) => setTimeout(r, 200));
     button.dispatchEvent(new PointerEvent('pointerenter'));
-    await new Promise((r) => setTimeout(r, 700));
-    const host = document.querySelector('.app-tooltip');
+    // Wait for SHOW_DELAY (380ms) + rAF + opacity transition (110ms); under
+    // software Xvfb in CI, hidden-window rAF/transitions can lag past 700ms.
+    const deadline = Date.now() + 2500;
+    let host = null;
+    let style = null;
+    while (Date.now() < deadline) {
+      host = document.querySelector('.app-tooltip');
+      style = host ? getComputedStyle(host) : null;
+      if (host?.classList.contains('visible') && style?.opacity === '1') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const box = host?.getBoundingClientRect();
-    const style = host ? getComputedStyle(host) : null;
     const result = {
       present: Boolean(host),
       text: host?.textContent ?? null,

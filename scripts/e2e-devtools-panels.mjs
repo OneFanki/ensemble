@@ -1148,10 +1148,16 @@ try {
   check("a zoom gesture raises the transient percentage overlay", noticeShown === true, {
     noticeShown,
   });
-  await wait(1700);
-  const noticeGone = await client.evaluate(
-    `Boolean(document.querySelector('[data-zoom-toast]'))`,
-  );
+  // Wait for the 1200ms timer + Vue <Transition> leave animation; hidden-window
+  // Xvfb on Linux CI can throttle transitionend beyond a fixed 1700ms sleep.
+  const noticeGone = await client.evaluate(`(async () => {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      if (!document.querySelector('[data-zoom-toast]')) return false;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return Boolean(document.querySelector('[data-zoom-toast]'));
+  })()`);
   check("the overlay goes away on its own", noticeGone === false, { noticeGone });
   await client.evaluate(`window.ensemble.zoomEmbeddedTab(${JSON.stringify(tabId)}, 'reset')`);
 

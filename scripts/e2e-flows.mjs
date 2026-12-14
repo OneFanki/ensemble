@@ -525,7 +525,12 @@ try {
       const target = options.find((el) => !el.classList.contains('selected')) ?? options[0];
       const label = target?.textContent?.trim() ?? "";
       target?.click();
-      await new Promise((r) => setTimeout(r, 400));
+      // Wait for the <Transition> leave animation (action-pop-out) to unmount;
+      // hidden-window Linux Xvfb throttles animationend past a fixed 400ms sleep.
+      const closeDeadline = Date.now() + 2500;
+      while (Date.now() < closeDeadline && document.querySelector('.action-panel')) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
       const still = document.querySelector('[role="dialog"].content');
       return {
         dialog: Boolean(still),

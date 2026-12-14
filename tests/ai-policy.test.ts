@@ -24,7 +24,11 @@ let port: number;
 async function rpc(name: string, args: Record<string, unknown>) {
   const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${TOKEN}`,
+      connection: "close",
+    },
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 1,

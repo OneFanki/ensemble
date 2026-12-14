@@ -355,7 +355,11 @@ function fakeSurface(personPages: string[] = []): EmbeddedSurface {
 async function rpc(body: unknown): Promise<{ status: number; json: any }> {
   const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${TOKEN}`,
+      connection: "close",
+    },
     body: JSON.stringify(body),
   });
   return { status: response.status, json: await response.json() };

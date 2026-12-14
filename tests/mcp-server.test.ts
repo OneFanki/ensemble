@@ -38,7 +38,12 @@ async function rpc(
   body: unknown,
   options: { token?: string | null; host?: string; origin?: string } = {},
 ): Promise<{ status: number; json: any }> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
+  // Close each HTTP/1.1 connection after the response so undici's pool never
+  // reuses a half-closed socket across `restartServer()` on the same port.
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    connection: "close",
+  };
   const token = options.token === undefined ? TOKEN : options.token;
   if (token) headers.authorization = `Bearer ${token}`;
   if (options.origin) headers.origin = options.origin;

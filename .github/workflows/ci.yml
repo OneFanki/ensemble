@@ -43,8 +43,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The upstream `check` job runs with ELECTRON_SKIP_BINARY_DOWNLOAD=1 and
+      # populates the shared pnpm side-effects cache without the binary. Run the
+      # installer explicitly (it is a no-op if the binary is already present).
+      - name: Ensure Electron binary is installed
+        run: node node_modules/electron/install.js
       - run: pnpm build
       - name: Run headless Electron smoke suites
+        env:
+          ENSEMBLE_HEADLESS: "1"
         run: |
           xvfb-run -a pnpm e2e:chrome-geometry
           xvfb-run -a pnpm e2e:devtools-panels

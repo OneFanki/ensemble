@@ -29,6 +29,7 @@ async function rpc(body: Record<string, unknown>): Promise<{ status: number; jso
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${token}`,
+      connection: "close",
     },
     body: JSON.stringify(body),
   });
